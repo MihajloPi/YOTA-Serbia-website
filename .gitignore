@@ -1,0 +1,38 @@
+# --- Claude / AI tooling (local only, never commit) ---
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.claude.json
+.mcp.json
+.claudeignore
+
+# --- Node ---
+node_modules/
+dist/
+build/
+*.log
+npm-debug.log*
+coverage/
+
+# --- Secrets / env ---
+.env
+.env.*
+!.env.example
+
+# --- Data ---
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+data/
+backups/
+
+# --- Test output ---
+playwright-report/
+test-results/
+
+# --- OS / editors ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

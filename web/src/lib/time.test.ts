@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest';
+import { addDays, dayStart, fmtTime, fmtUtcRange, fromIsoDay, isoDay, zoneFor } from './time';
+
+const t = Date.parse('2026-12-10T10:00:00Z');
+
+describe('time helpers', () => {
+  it('same UTC instant renders per zone', () => {
+    expect(fmtTime(t, 'UTC')).toBe('10:00');
+    expect(fmtTime(t, 'Europe/Belgrade')).toBe('11:00');
+    expect(fmtTime(t, 'America/New_York')).toBe('05:00');
+    expect(fmtTime(t, 'Asia/Tokyo')).toBe('19:00');
+  });
+  it('zoneFor', () => {
+    expect(zoneFor('utc', 'Asia/Tokyo')).toBe('UTC');
+    expect(zoneFor('local', 'Asia/Tokyo')).toBe('Asia/Tokyo');
+  });
+  it('dayStart in UTC and local', () => {
+    expect(new Date(dayStart(t, 'UTC')).toISOString()).toBe('2026-12-10T00:00:00.000Z');
+    expect(new Date(dayStart(t, 'Asia/Tokyo')).toISOString()).toBe('2026-12-09T15:00:00.000Z');
+    expect(new Date(dayStart(t, 'America/New_York')).toISOString()).toBe('2026-12-10T05:00:00.000Z');
+  });
+  it('addDays and isoDay round trip', () => {
+    const d = dayStart(t, 'Europe/Belgrade');
+    expect(isoDay(addDays(d, 1, 'Europe/Belgrade'), 'Europe/Belgrade')).toBe('2026-12-11');
+    expect(isoDay(addDays(d, -10, 'Europe/Belgrade'), 'Europe/Belgrade')).toBe('2026-11-30');
+    expect(fromIsoDay('2026-12-10', 'Europe/Belgrade')).toBe(d);
+  });
+  it('range string is explicit UTC', () => {
+    expect(fmtUtcRange(t, t + 3600000)).toBe('Thu 10 Dec 10:00 - 11:00 UTC');
+  });
+});

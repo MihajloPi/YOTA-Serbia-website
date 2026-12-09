@@ -1,0 +1,8 @@
+{
+  "year": 2026,
+  "callsigns": ["YT26YOTA", "YU26YOTA"],
+  "bands": ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "2m", "70cm", "Satellite"],
+  "modes": ["SSB", "CW", "FT8", "FT4", "RTTY", "FM", "DMR", "Other"],
+  "startUtc": "2026-12-01T00:00:00Z",
+  "endUtc": "2026-12-31T23:59:59Z"
+}

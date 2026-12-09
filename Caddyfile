@@ -1,0 +1,5 @@
+# Automatic HTTPS. Set DOMAIN in .env (use "localhost" for a local trial).
+{$DOMAIN:localhost} {
+	encode zstd gzip
+	reverse_proxy app:3000
+}
