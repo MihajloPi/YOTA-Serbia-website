@@ -1,0 +1,354 @@
+import type { MailMessage } from './mail';
+import { fmtDeadline, fmtRangeSerbia, fmtRangeUtc, type Lang } from './format';
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const p = (s: string) => `<p>${esc(s).replace(/\n/g, '<br>')}</p>`;
+const link = (url: string) => `<p><a href="${esc(url)}">${esc(url)}</a></p>`;
+const table = (rows: [string, string][]) => `<table cellpadding="4">${rows.map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td>${esc(v)}</td></tr>`).join('')}</table>`;
+const lines = (rows: [string, string][]) => rows.map(([k, v]) => `${k}: ${v}`).join('\n');
+
+/** Added to EVERY email by compose(), in the recipient's language. */
+export const AUTO_NOTE: Record<Lang, string> = {
+  'sr-Latn': 'Ovu poruku je automatski generisao YOTA sajt:',
+  hu: 'Ezt az üzenetet a YOTA weboldal automatikusan generálta:',
+  en: 'This message was generated automatically by the YOTA website:',
+};
+
+/** The only way an email is built: wraps the body and appends the common footer with PUBLIC_URL. */
+function compose(m: { to: string; kind: string; subject: string; text: string; html: string; lang: Lang; site: string; secret?: string; attachments?: MailMessage['attachments'] }): MailMessage {
+  const { lang, site, text, html, ...rest } = m;
+  const url = site.replace(/\/+$/, '');
+  return {
+    ...rest,
+    text: `${text}\n\n-- \n${AUTO_NOTE[lang]} ${url}\n`,
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;max-width:520px;margin:auto;color:#14213d">${html}<hr><p style="font-size:12px;color:#46536f">${esc(AUTO_NOTE[lang])} <a href="${esc(url)}">${esc(url)}</a></p></div>`,
+  };
+}
+
+// Placeholder names are deliberate: `operator` is the person's own callsign (greeting),
+// `station` is the shared YOTA callsign (YT/YU..YOTA) being booked.
+const SIGN: Record<Lang, string> = { 'sr-Latn': '73,\nYOTA tim Srbija', hu: '73,\nYOTA Csapat Szerbia', en: '73,\nYOTA Team Serbia' };
+/** Who a mail greets: the first name (if known) with the callsign, else the callsign alone. */
+export type Recipient = string | { callsign: string; firstName?: string };
+const who = (r: Recipient) => (typeof r === 'string' ? r : r.firstName ? `${r.firstName} (${r.callsign})` : r.callsign);
+const GREET: Record<Lang, (r: Recipient) => string> = {
+  'sr-Latn': (r) => `Zdravo ${who(r)},`,
+  hu: (r) => `Szia ${who(r)}!`,
+  en: (r) => `Hi ${who(r)},`,
+};
+
+/** The log rule as told in emails (the website has the same wording in i18n 'log.rule'). */
+const LOG_RULE: Record<Lang, string> = {
+  'sr-Latn': 'Pošalji dnevnik u roku od 48 sati od kraja svog termina. Podsetićemo te imejlom. Ako rok propustiš tri termina zaredom, rezervacije za tvoj nalog se pauziraju.',
+  hu: 'Az időpontod végétől számítva 48 órán belül küldd el a naplót. E-mailben emlékeztetünk. Ha három egymást követő alkalommal lekésed a határidőt, a fiókodon a foglalás szünetel.',
+  en: 'Please send your log within 48 hours after your session ends. We will remind you by email. Missing the deadline three sessions in a row pauses booking for your account.',
+};
+
+export function verificationEmail(to: string, operator: Recipient, code: string, lang: Lang, site: string): MailMessage {
+  const t = {
+    'sr-Latn': {
+      subject: `Kod za potvrdu YOTA naloga: ${code}`,
+      intro: 'Dobrodošao u YOTA decembar! Tvoj šestocifreni kod za potvrdu registracije je:',
+      outro: 'Unesi ovaj kod na sajtu kako bi aktivirao nalog i rezervisao svoje termine u etru. Kod važi 15 minuta. Ako se nisi registrovao, ignoriši ovu poruku.',
+    },
+    hu: {
+      subject: `YOTA fiók megerősítő kódod: ${code}`,
+      intro: 'Üdvözlünk a YOTA decemberben! A regisztrációd megerősítéséhez szükséges 6 jegyű kód:',
+      outro: 'Írd be ezt a kódot a weboldalon a fiókod aktiválásához és az adásidők lefoglalásához. A kód 15 percig érvényes. Ha nem te regisztráltál, hagyd figyelmen kívül ezt az e-mailt.',
+    },
+    en: {
+      subject: `Your YOTA account confirmation code: ${code}`,
+      intro: 'Welcome to December YOTA! Your 6-digit registration confirmation code is:',
+      outro: 'Enter this code on the website to activate your account and book your operating blocks. The code is valid for 15 minutes. If you did not register, ignore this email.',
+    },
+  }[lang];
+  const hi = GREET[lang](operator);
+  return compose({
+    to, lang, site,
+    kind: 'verify',
+    secret: code,
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${code}\n\n${t.outro}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}<p style="font-size:32px;letter-spacing:6px;font-weight:bold">${code}</p>${p(t.outro)}${p(SIGN[lang])}`,
+  });
+}
+
+export function resetEmail(to: string, operator: Recipient, url: string, lang: Lang, site: string): MailMessage {
+  const t = {
+    'sr-Latn': {
+      subject: 'Link za promenu lozinke – YOTA Srbija',
+      intro: 'Primili smo zahtev za promenu tvoje lozinke. Otvori sledeći link da postaviš novu lozinku (važi 30 minuta, jednokratno):',
+      outro: 'Ako nisi ti zatražio ovu promenu, slobodno ignoriši ovaj imejl; lozinka ostaje nepromenjena.',
+    },
+    hu: {
+      subject: 'Jelszó-visszaállító link – YOTA Szerbia',
+      intro: 'Kérelmet kaptunk a jelszavad megváltoztatására. Nyisd meg az alábbi linket az új jelszó beállításához (30 percig érvényes, egyszer használható):',
+      outro: 'Ha nem te kérted ezt a módosítást, nyugodtan hagyd figyelmen kívül ezt az e-mailt; a jelszavad nem változik.',
+    },
+    en: {
+      subject: 'Password reset link – YOTA Serbia',
+      intro: 'We received a request to reset your password. Open this link to set a new password (valid 30 minutes, single use):',
+      outro: 'If you did not request this change, you can safely ignore this email; your password stays unchanged.',
+    },
+  }[lang];
+  const hi = GREET[lang](operator);
+  return compose({
+    to, lang, site,
+    kind: 'reset',
+    secret: new URL(url).searchParams.get('token') ?? '',
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${url}\n\n${t.outro}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${link(url)}${p(t.outro)}${p(SIGN[lang])}`,
+  });
+}
+
+const TERMS: Record<Lang, Record<string, string>> = {
+  'sr-Latn': { Satellite: 'Satelit', Other: 'Ostalo' },
+  hu: { Satellite: 'Műhold', Other: 'Egyéb' },
+  en: {},
+};
+
+export function bookingEmail(
+  to: string,
+  b: { callsign: string; firstName?: string; station: string; band: string; mode: string; startMs: number; endMs: number; lockHours: number },
+  mySlotsUrl: string,
+  lang: Lang,
+  site: string,
+): MailMessage {
+  const term = (v: string) => TERMS[lang][v] ?? v;
+  const range = fmtRangeUtc(b.startMs, b.endMs, lang);
+  const t = {
+    'sr-Latn': {
+      subject: `Potvrda termina: ${b.station} (${term(b.band)}, ${term(b.mode)})`,
+      intro: 'Tvoj termin u etru je uspešno rezervisan! Evo pregleda:',
+      l: ['Pozivni znak stanice', 'Vreme', 'Opseg', 'Mod'],
+      outro: 'Ne zaboravi da vodiš uredan elektronski dnevnik (ADIF) i pošalješ ga preko sajta, poštuješ satnicu i uživaš u prazničnom radu!',
+      manage: 'Tvoji termini:',
+      log: 'Pošalji dnevnik:',
+      sign: '73 i srećna Nova godina,\nYOTA tim Srbija',
+    },
+    hu: {
+      subject: `Időpont visszaigazolása: ${b.station} (${term(b.band)}, ${term(b.mode)})`,
+      intro: 'Az adásidőd sikeresen lefoglalva! Íme a részletek:',
+      l: ['Állomás hívójele', 'Időpont', 'Sáv', 'Üzemmód'],
+      outro: 'Ne felejts el pontos elektronikus naplót (ADIF) vezetni és az oldalon keresztül elküldeni, tartsd be az időkeretet, és élvezd az ünnepi rádiózást!',
+      manage: 'Időpontjaid:',
+      log: 'Napló küldése:',
+      sign: '73 és Boldog Új Évet,\nYOTA Csapat Szerbia',
+    },
+    en: {
+      subject: `Booking confirmed: ${b.station} (${term(b.band)}, ${term(b.mode)})`,
+      intro: 'Your operating block is confirmed! Here are the details:',
+      l: ['Station callsign', 'Time', 'Band', 'Mode'],
+      outro: 'Remember to keep an accurate electronic log (ADIF) and send it through the website, stick to your time slot, and enjoy the holiday operating!',
+      manage: 'Your bookings:',
+      log: 'Send your log:',
+      sign: '73 and Happy New Year,\nYOTA Team Serbia',
+    },
+  }[lang];
+  const hi = GREET[lang]({ callsign: b.callsign, firstName: b.firstName });
+  const lock = {
+    'sr-Latn': `Termin možeš da otkažeš ili skratiš najkasnije ${b.lockHours} h pre početka svakog bloka; posle toga se obrati administratoru.`,
+    hu: `Az időpontot minden blokk kezdete előtt legkésőbb ${b.lockHours} órával mondhatod le vagy rövidítheted; utána kérd az adminisztrátort.`,
+    en: `You can cancel or shorten this booking until ${b.lockHours} hours before each block starts; after that, ask the site administrator.`,
+  }[lang];
+  const rows: [string, string][] = [[t.l[0], b.station], [t.l[1], range], [t.l[2], term(b.band)], [t.l[3], term(b.mode)]];
+  const logUrl = mySlotsUrl.replace(/\/my-slots$/, '/send-log');
+  return compose({
+    to, lang, site,
+    kind: 'booking',
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${lines(rows)}\n\n${t.outro}\n\n${lock}\n\n${LOG_RULE[lang]}\n\n${t.manage} ${mySlotsUrl}\n${t.log} ${logUrl}\n\n${t.sign}`,
+    html: `${p(hi)}${p(t.intro)}${table(rows)}${p(t.outro)}${p(lock)}${p(LOG_RULE[lang])}<p>${esc(t.manage)} <a href="${esc(mySlotsUrl)}">${esc(mySlotsUrl)}</a><br>${esc(t.log)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(t.sign)}`,
+  });
+}
+
+/** To the site owner when an operator sends a log; the file is attached. */
+export function logNotificationEmail(
+  to: string,
+  l: { operator: string; station: string; note: string; filename: string; qsos: number; size: number; content: Buffer },
+  adminUrl: string,
+  lang: Lang,
+  site: string,
+): MailMessage {
+  const t = {
+    'sr-Latn': { subject: `Novi dnevnik: ${l.operator} (${l.station})`, intro: 'Stigao je novi dnevnik (u prilogu).', l: ['Operater', 'Stanica', 'Broj QSO', 'Veličina', 'Napomena'] },
+    hu: { subject: `Új napló: ${l.operator} (${l.station})`, intro: 'Új napló érkezett (mellékletben).', l: ['Operátor', 'Állomás', 'QSO-k száma', 'Méret', 'Megjegyzés'] },
+    en: { subject: `New log: ${l.operator} (${l.station})`, intro: 'A new log has arrived (attached).', l: ['Operator', 'Station', 'QSO count', 'Size', 'Note'] },
+  }[lang];
+  const rows: [string, string][] = [
+    [t.l[0], l.operator], [t.l[1], l.station], [t.l[2], String(l.qsos)], [t.l[3], `${Math.ceil(l.size / 1024)} kB`], [t.l[4], l.note || '-'],
+  ];
+  return compose({
+    to, lang, site,
+    kind: 'log',
+    subject: t.subject,
+    text: `${t.intro}\n\n${lines(rows)}\n\n${adminUrl}`,
+    html: `${p(t.intro)}${table(rows)}${link(adminUrl)}`,
+    attachments: [{ filename: l.filename, content: l.content, contentType: 'text/plain' }],
+  });
+}
+
+interface SessionInfo { operator: string; firstName?: string; station: string; startMs: number; endMs: number }
+
+/** About an hour before a session: time to set up. */
+export function startReminderEmail(
+  to: string,
+  s: SessionInfo & { bands: string[]; modes: string[] },
+  mySlotsUrl: string,
+  lang: Lang,
+  site: string,
+): MailMessage {
+  const t = {
+    'sr-Latn': {
+      subject: `Za sat vremena si u etru: ${s.station}`,
+      intro: 'Tvoj termin počinje za otprilike sat vremena. Pripremi svoju stanicu, proveri antenu i uživaj u etru!',
+      l: ['Pozivni znak stanice', 'Vreme (UTC)', 'Vreme u Srbiji', 'Opseg', 'Mod'],
+      log: 'Posle termina pošalji ADIF dnevnik u roku od 48 sati.',
+      manage: 'Tvoji termini:',
+    },
+    hu: {
+      subject: `Egy óra múlva adásban vagy: ${s.station}`,
+      intro: 'Az időpontod körülbelül egy óra múlva kezdődik. Készítsd elő az állomásodat, ellenőrizd az antennát, és jó rádiózást!',
+      l: ['Állomás hívójele', 'Időpont (UTC)', 'Szerbiai idő szerint', 'Sáv', 'Üzemmód'],
+      log: 'Az időpont után 48 órán belül küldd el az ADIF-naplót.',
+      manage: 'Időpontjaid:',
+    },
+    en: {
+      subject: `You are on air in one hour: ${s.station}`,
+      intro: 'Your session starts in about an hour. Set up your station, check your antenna and enjoy the airwaves!',
+      l: ['Station callsign', 'Time (UTC)', 'Serbian time', 'Band', 'Mode'],
+      log: 'After your session, send your ADIF log within 48 hours.',
+      manage: 'Your bookings:',
+    },
+  }[lang];
+  const term = (v: string) => TERMS[lang][v] ?? v;
+  const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
+  const rows: [string, string][] = [
+    [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [t.l[2], fmtRangeSerbia(s.startMs, s.endMs, lang)],
+    [t.l[3], s.bands.map(term).join(', ')], [t.l[4], s.modes.map(term).join(', ')],
+  ];
+  return compose({
+    to, lang, site,
+    kind: 'start-reminder',
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${lines(rows)}\n\n${t.log}\n\n${t.manage} ${mySlotsUrl}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${table(rows)}${p(t.log)}<p>${esc(t.manage)} <a href="${esc(mySlotsUrl)}">${esc(mySlotsUrl)}</a></p>${p(SIGN[lang])}`,
+  });
+}
+
+/** Reminder 1, 2 or 3 (the last one) that a log is still missing. */
+export function logReminderEmail(
+  to: string,
+  s: SessionInfo & { stage: number; deadlineMs: number; hoursLeft: number },
+  logUrl: string,
+  lang: Lang,
+  site: string,
+): MailMessage {
+  const last = s.stage >= 3;
+  const h = s.hoursLeft;
+  const t = {
+    'sr-Latn': {
+      subject: last ? `Poslednji podsetnik: još oko ${h} h za dnevnik (${s.station})` : `Podsetnik: pošalji dnevnik za ${s.station}`,
+      intro: last
+        ? `Ovo je poslednji podsetnik: do roka je ostalo još oko ${h} h. Hvala ti što si bio u etru, pošalji nam dnevnik!`
+        : `Hvala ti što si bio u etru! Još čekamo tvoj dnevnik; do roka je ostalo oko ${h} h.`,
+      l: ['Pozivni znak stanice', 'Tvoj termin', 'Rok'],
+      send: 'Pošalji dnevnik:',
+    },
+    hu: {
+      subject: last ? `Utolsó emlékeztető: még kb. ${h} óra a napló elküldésére (${s.station})` : `Emlékeztető: küldd el a(z) ${s.station} naplót`,
+      intro: last
+        ? `Ez az utolsó emlékeztető: a határidőig kb. ${h} óra van hátra. Köszönjük, hogy adásban voltál, küldd el a naplót!`
+        : `Köszönjük, hogy adásban voltál! Még várjuk a naplódat; a határidőig kb. ${h} óra van hátra.`,
+      l: ['Állomás hívójele', 'Az időpontod', 'Határidő'],
+      send: 'Napló küldése:',
+    },
+    en: {
+      subject: last ? `Last reminder: about ${h} h left to send your log (${s.station})` : `Reminder: please send your log for ${s.station}`,
+      intro: last
+        ? `This is the last reminder: about ${h} h left until the deadline. Thank you for being on air, please send us your log!`
+        : `Thank you for being on air! We are still waiting for your log; about ${h} h are left until the deadline.`,
+      l: ['Station callsign', 'Your session', 'Deadline'],
+      send: 'Send your log:',
+    },
+  }[lang];
+  const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
+  const rows: [string, string][] = [[t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [t.l[2], fmtDeadline(s.deadlineMs, lang)]];
+  return compose({
+    to, lang, site,
+    kind: 'reminder',
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${lines(rows)}\n\n${t.send} ${logUrl}\n\n${LOG_RULE[lang]}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${table(rows)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(LOG_RULE[lang])}${p(SIGN[lang])}`,
+  });
+}
+
+/** A deadline passed without a log. */
+export function strikeEmail(to: string, s: SessionInfo & { strikes: number }, logUrl: string, lang: Lang, site: string): MailMessage {
+  const t = {
+    'sr-Latn': {
+      subject: `Propušten rok za dnevnik (${s.station})`,
+      intro: `Nismo dobili dnevnik za tvoj termin na ${s.station} u roku. Propuštenih rokova zaredom: ${s.strikes} od 3. Dnevnik i dalje možeš da pošalješ, a svaki sledeći termin sa dnevnikom na vreme vraća brojač na nulu.`,
+      send: 'Pošalji dnevnik:',
+    },
+    hu: {
+      subject: `Lekésett naplóhatáridő (${s.station})`,
+      intro: `A(z) ${s.station} hívójelen töltött időpontodról nem érkezett meg időben a napló. Egymás utáni lekésett határidők: ${s.strikes} / 3. A naplót továbbra is elküldheted, és a következő, időben beküldött napló lenullázza a számlálót.`,
+      send: 'Napló küldése:',
+    },
+    en: {
+      subject: `Log deadline missed (${s.station})`,
+      intro: `We did not receive the log for your session on ${s.station} in time. Missed deadlines in a row: ${s.strikes} of 3. You can still send the log, and your next log sent on time resets the count.`,
+      send: 'Send your log:',
+    },
+  }[lang];
+  const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
+  const when = fmtRangeUtc(s.startMs, s.endMs, lang);
+  return compose({
+    to, lang, site,
+    kind: 'strike',
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${when}\n\n${t.send} ${logUrl}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${p(when)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(SIGN[lang])}`,
+  });
+}
+
+/** Booking paused after three missed deadlines in a row: to the operator. */
+export function banEmail(to: string, operator: Recipient, logUrl: string, lang: Lang, site: string): MailMessage {
+  const t = {
+    'sr-Latn': {
+      subject: 'Rezervacije za tvoj nalog su pauzirane',
+      intro: 'Tri roka za dnevnik zaredom su propuštena, pa su rezervacije za tvoj nalog pauzirane, a tvoji budući termini su otkazani. I dalje možeš da se prijaviš i pošalješ dnevnike. Administrator sajta može ponovo da ti omogući rezervacije.',
+      send: 'Pošalji dnevnik:',
+    },
+    hu: {
+      subject: 'A fiókodon a foglalás szünetel',
+      intro: 'Egymás után három naplóhatáridőt lekéstél, ezért a fiókodon a foglalás szünetel, és a jövőbeli időpontjaidat töröltük. Továbbra is beléphetsz és küldhetsz naplót. Az oldal adminisztrátora újra engedélyezheti a foglalást.',
+      send: 'Napló küldése:',
+    },
+    en: {
+      subject: 'Booking is paused for your account',
+      intro: 'Three log deadlines in a row were missed, so booking is paused for your account and your future bookings have been cancelled. You can still log in and send logs. The site administrator can restore booking.',
+      send: 'Send your log:',
+    },
+  }[lang];
+  const hi = GREET[lang](operator);
+  return compose({
+    to, lang, site,
+    kind: 'ban',
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${t.send} ${logUrl}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(SIGN[lang])}`,
+  });
+}
+
+/** ... and to the site owner. */
+export function banAdminEmail(to: string, operator: string, cancelledBlocks: number, adminUrl: string, lang: Lang, site: string): MailMessage {
+  const t = {
+    'sr-Latn': { subject: `Pauzirane rezervacije: ${operator}`, intro: `Operater ${operator} je propustio tri roka za dnevnik zaredom. Rezervacije su pauzirane. Otkazanih budućih blokova: ${cancelledBlocks}.` },
+    hu: { subject: `Foglalás felfüggesztve: ${operator}`, intro: `${operator} operátor egymás után három naplóhatáridőt lekésett. A foglalás szünetel. Törölt jövőbeli blokkok: ${cancelledBlocks}.` },
+    en: { subject: `Booking paused: ${operator}`, intro: `Operator ${operator} missed three log deadlines in a row. Booking is paused. Future blocks cancelled: ${cancelledBlocks}.` },
+  }[lang];
+  return compose({ to, lang, site, kind: 'ban-admin', subject: t.subject, text: `${t.intro}\n\n${adminUrl}`, html: `${p(t.intro)}${link(adminUrl)}` });
+}

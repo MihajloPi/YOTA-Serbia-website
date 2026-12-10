@@ -1,9 +1,9 @@
 /** Own-drawn line art: a Yagi on a mast with string lights. No third-party imagery. */
-export function Antenna({ className = '' }: { className?: string }) {
+export function Antenna({ className = '', label }: { className?: string; label?: string }) {
   const lights = [[70, 190], [96, 176], [124, 168], [196, 168], [224, 176], [250, 190]];
   const colors = ['var(--color-secondary)', 'var(--color-accent)', 'var(--color-success)'];
   return (
-    <svg className={`theme-antenna ${className}`} viewBox="0 0 320 300" role="img" aria-label="Line drawing of a Yagi antenna on a mast with string lights" focusable="false">
+    <svg className={`theme-antenna ${className}`} viewBox="0 0 320 300" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} focusable="false">
       <g fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
         <path d="M160 296V62" />
         <path d="M130 296l30-80 30 80M140 270h40M148 244h24" strokeWidth="2" />

@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 
 export type DB = Database.Database;
 
-const MIGRATIONS: string[] = [
+export const MIGRATIONS: string[] = [
   `
   CREATE TABLE users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,6 +35,96 @@ const MIGRATIONS: string[] = [
   CREATE UNIQUE INDEX uq_bookings_resource ON bookings(event_year, station_callsign, band, mode, slot_start_utc);
   CREATE UNIQUE INDEX uq_bookings_user_slot ON bookings(event_year, user_id, slot_start_utc);
   `,
+`
+  -- v2: required + verified email, language, one-time codes. Every pre-existing user is "legacy":
+  -- they may still log in, but must add + verify an email before booking.
+  ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE users ADD COLUMN lang TEXT NOT NULL DEFAULT 'sr-Latn';
+  UPDATE users SET legacy = 1;
+  UPDATE users SET email = lower(trim(email)) WHERE email IS NOT NULL;
+  UPDATE users SET email = NULL WHERE email = '';
+  UPDATE users SET email = NULL WHERE email IS NOT NULL AND id NOT IN (SELECT MIN(id) FROM users WHERE email IS NOT NULL GROUP BY email);
+  CREATE UNIQUE INDEX uq_users_email ON users(email) WHERE email IS NOT NULL;
+  CREATE TABLE email_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
+    code_hash TEXT NOT NULL,
+    email TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_email_codes_user ON email_codes(user_id, purpose);
+  CREATE INDEX idx_email_codes_hash ON email_codes(code_hash);
+  `,
+  `
+  -- v3: the only admin is the reserved "admin" account; notes on bookings; QSL gallery; submitted radio logs.
+  UPDATE users SET role = 'user' WHERE lower(callsign) <> 'admin';
+  ALTER TABLE bookings ADD COLUMN note TEXT NOT NULL DEFAULT '';
+  CREATE TABLE gallery (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file TEXT NOT NULL UNIQUE,
+    thumb TEXT NOT NULL UNIQUE,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    sender TEXT NOT NULL DEFAULT '',
+    card_date TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    station_callsign TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    file TEXT NOT NULL UNIQUE,
+    size INTEGER NOT NULL,
+    qso_count INTEGER NOT NULL DEFAULT 0,
+    forwarded INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX idx_logs_user ON logs(user_id);
+  `,
+  `
+  -- v4: ADIF log reminders, strikes and booking ban.
+  ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE operating_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    event_year INTEGER NOT NULL,
+    station_callsign TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    deadline_ms INTEGER NOT NULL,
+    stage INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','satisfied','struck')),
+    cleared INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX idx_opsessions_user ON operating_sessions(user_id, end_ms);
+  -- proof that a log arrived; survives the admin deleting the file after forwarding it
+  CREATE TABLE log_receipts (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    station_callsign TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  INSERT INTO log_receipts SELECT user_id, station_callsign, created_at FROM logs;
+  `,
+  `
+  -- v5: operator names (private: only the user and the admin see them); "your session starts in 1 hour" reminders.
+  ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT '';
+  ALTER TABLE users ADD COLUMN last_name TEXT NOT NULL DEFAULT '';
+  ALTER TABLE bookings ADD COLUMN by_admin INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE start_reminders (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    station_callsign TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    PRIMARY KEY (user_id, station_callsign, start_ms)
+  );
+  `,
 ];
 
 export function openDb(path: string): DB {
@@ -51,3 +141,5 @@ export function openDb(path: string): DB {
   }
   return db;
 }
+
+

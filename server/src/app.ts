@@ -1,48 +1,117 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
-import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
+import compress from '@fastify/compress';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type { EventConfig } from './config';
 import { openDb, type DB } from './db';
 import { LiveHub } from './live';
 import type { Ctx } from './ctx';
+import { Mailer, type MailSettings } from './mail';
+import { DEFAULT_LIMITS, Limiter, type Limits } from './limiter';
 import { authRoutes } from './routes/auth';
 import { bookingRoutes } from './routes/bookings';
 import { calendarRoutes } from './routes/calendar';
 import { adminRoutes } from './routes/admin';
+import { galleryRoutes } from './routes/gallery';
+import { logRoutes } from './routes/logs';
+import { initReminders } from './reminders';
+
+declare module 'fastify' {
+  interface FastifyContextConfig {
+    /** Route takes raw application/octet-stream bytes (gallery, logs). */
+    rawUpload?: boolean;
+  }
+}
 
 export interface AppOptions {
   config: EventConfig;
   dbPath: string;
   secret?: string;
-  adminCallsign?: string | null;
+  /** Destination of admin codes/reset links. Without it the "admin" account cannot be registered. */
+  adminEmail?: string | null;
+  /** Where gallery images are stored. Default: "gallery" next to the database. */
+  galleryDir?: string;
+  /** Where submitted radio logs are stored (never served publicly). Default: "logs" next to the database. */
+  logDir?: string;
   publicUrl?: string;
   now?: () => number;
   webRoot?: string | null;
-  authRateLimit?: { max: number; timeWindow: string };
+  limits?: Partial<Limits>;
   logger?: boolean;
+  /** Honour X-Forwarded-For from ONE proxy hop (right-most address). Only enable behind a reverse proxy you control (env TRUST_PROXY). Default false. */
+  trustProxy?: boolean;
+  /** Mail transport. Default: dev transport (in-memory outbox, no console noise). */
+  mail?: MailSettings;
+  /** Expose GET /api/dev/outbox. Ignored (forced off) when NODE_ENV=production. */
+  devOutbox?: boolean;
 }
+
+const ERROR_CODES: Record<string, { error: string; message: string }> = {
+  FST_ERR_CTP_INVALID_MEDIA_TYPE: { error: 'unsupported_media_type', message: 'Use application/json.' },
+  FST_ERR_CTP_BODY_TOO_LARGE: { error: 'payload_too_large', message: 'Request body is too large.' },
+  FST_ERR_CTP_INVALID_CONTENT_LENGTH: { error: 'bad_request', message: 'Invalid Content-Length.' },
+  FST_ERR_CTP_EMPTY_JSON_BODY: { error: 'invalid_json', message: 'Request body is not valid JSON.' },
+};
 
 export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance; ctx: Ctx; db: DB }> {
   const db = openDb(opts.dbPath);
   const hub = new LiveHub();
+  const now = opts.now ?? (() => Date.now());
+  const limits: Limits = { ...DEFAULT_LIMITS, ...opts.limits };
+  const dataDir = (name: string) => (opts.dbPath === ':memory:' ? join(tmpdir(), `yota-${name}-${process.pid}`) : join(dirname(opts.dbPath), name));
+  const galleryDir = opts.galleryDir ?? dataDir('gallery');
+  const logDir = opts.logDir ?? dataDir('logs');
+  // trustProxy = 1 hop: req.ip is the right-most X-Forwarded-For entry (the one our proxy added), never a client-chosen one.
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: opts.trustProxy ? (_address: string, hop: number) => hop === 0 : false, bodyLimit: 32 * 1024 });
+  const mailer = new Mailer(opts.mail ?? { mode: 'dev', from: 'dev@localhost', log: false }, {
+    info: (m) => app.log.info(m),
+    error: (m) => app.log.error(m),
+  });
   const ctx: Ctx = {
     db,
     cfg: opts.config,
-    now: opts.now ?? (() => Date.now()),
+    now,
     secret: opts.secret ?? 'dev-secret',
     secureCookie: (opts.publicUrl ?? '').startsWith('https://'),
-    adminCallsign: opts.adminCallsign ? opts.adminCallsign.toUpperCase() : null,
+    publicUrl: opts.publicUrl ?? 'http://localhost:3000',
+    adminEmail: opts.adminEmail ? opts.adminEmail.trim().toLowerCase() : null,
+    galleryDir,
+    logDir,
     hub,
+    mailer,
+    limits,
+    limiters: {
+      authIp: new Limiter(limits.authIpPerMin, 60_000, now),
+      loginIpCallsign: new Limiter(limits.loginFailIpCallsign, 5 * 60_000, now),
+      loginCallsign: new Limiter(limits.loginFailCallsign, 15 * 60_000, now),
+      mailIp: new Limiter(limits.mailIpPer15m, 15 * 60_000, now),
+      mailAddress: new Limiter(limits.mailPerAddressPerHour, 3600_000, now),
+      writeIp: new Limiter(limits.apiWriteIpPerMin, 60_000, now),
+      pwChange: new Limiter(limits.pwChangeFail, 15 * 60_000, now),
+      logUpload: new Limiter(limits.logUploadsPerHour, 3600_000, now),
+    },
   };
-  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true, bodyLimit: 32 * 1024 });
 
+  await app.register(compress, { threshold: 1024 });
   await app.register(cookie);
-  await app.register(rateLimit, { global: false });
-  await app.register(websocket);
+  // clients never send anything meaningful: keep inbound frames tiny
+  await app.register(websocket, { options: { maxPayload: 1024 } });
+
+  // JSON parser: an empty body with a JSON content-type is allowed (e.g. DELETE); bad JSON -> 400 invalid_json.
+  app.removeContentTypeParser('application/json');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
+    const s = typeof body === 'string' ? body : body.toString('utf8');
+    if (s.trim() === '') return done(null, undefined);
+    try {
+      done(null, JSON.parse(s));
+    } catch {
+      done(Object.assign(new Error('Request body is not valid JSON.'), { statusCode: 400, code: 'FST_ERR_CTP_EMPTY_JSON_BODY' }));
+    }
+  });
 
   app.addHook('onSend', async (_req, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -55,18 +124,67 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
     return payload;
   });
 
+  // Every error body: { error, code, message, ... } (code mirrors error; clients translate by code).
+  app.addHook('preSerialization', async (_req, reply, payload) => {
+    if (reply.statusCode >= 400 && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const p = payload as Record<string, unknown>;
+      if (typeof p.error === 'string' && p.code === undefined) return { ...p, code: p.error };
+    }
+    return payload;
+  });
+  app.setErrorHandler((err: FastifyError, req, reply) => {
+    const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (status >= 500) {
+      req.log.error(err);
+      return reply.code(500).send({ error: 'internal_error', message: 'Internal server error.' });
+    }
+    const known = (err.code && ERROR_CODES[err.code]) || { error: status === 429 ? 'rate_limited' : 'bad_request', message: 'Bad request.' };
+    return reply.code(status).send(known);
+  });
+
+  app.addHook('onRequest', async (req, reply) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && req.url.startsWith('/api/')) {
+      const wait = ctx.limiters.writeIp.hit(req.ip);
+      if (wait)
+        return reply
+          .code(429)
+          .header('Retry-After', String(wait))
+          .send({ error: 'rate_limited', message: `Too many requests. Try again in ${wait} s.`, retryAfter: wait });
+    }
+  });
+
   // Reject state-changing requests that are not JSON (blocks simple cross-site form posts).
   app.addHook('preValidation', async (req, reply) => {
+    // The gallery upload takes raw bytes as application/octet-stream (cross-site forms cannot send that type).
+    if (req.routeOptions.config && (req.routeOptions.config as { rawUpload?: boolean }).rawUpload) return;
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.url.startsWith('/api/') && req.body !== undefined) {
       if (!String(req.headers['content-type'] ?? '').startsWith('application/json'))
         return reply.code(415).send({ error: 'unsupported_media_type', message: 'Use application/json.' });
     }
   });
 
-  authRoutes(app, ctx, opts.authRateLimit ?? { max: 20, timeWindow: '1 minute' });
+  initReminders(ctx);
+  const { purgeStale } = authRoutes(app, ctx);
   bookingRoutes(app, ctx);
   calendarRoutes(app, ctx);
   adminRoutes(app, ctx);
+  galleryRoutes(app, ctx);
+  logRoutes(app, ctx);
+
+  // Dev-only outbox so testers can read verification codes. Impossible in production.
+  if (opts.devOutbox && process.env.NODE_ENV !== 'production' && mailer.mode === 'dev') {
+    app.get('/api/dev/outbox', async (req) => {
+      const q = req.query as { to?: string; kind?: string };
+      let mails = mailer.outbox.map((m) => ({ ...m, attachments: m.attachments?.map((a) => ({ filename: a.filename, size: a.content.length })) }));
+      if (q.to) mails = mails.filter((m) => m.to === q.to!.toLowerCase());
+      if (q.kind) mails = mails.filter((m) => m.kind === q.kind);
+      return { mails };
+    });
+    app.delete('/api/dev/outbox', async () => {
+      mailer.outbox.length = 0;
+      return { ok: true };
+    });
+  }
 
   app.get('/api/live', { websocket: true }, (socket) => {
     hub.add(socket);
@@ -77,19 +195,22 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
 
   const ping = setInterval(() => hub.ping(), 30000);
   ping.unref();
+  const purge = setInterval(() => purgeStale(), 3600_000);
+  purge.unref();
   app.addHook('onClose', async () => {
     clearInterval(ping);
+    clearInterval(purge);
     hub.closeAll();
     db.close();
   });
 
   const webRoot = opts.webRoot === undefined ? join(process.cwd(), 'web', 'dist') : opts.webRoot;
-  if (webRoot && existsSync(webRoot)) {
-    await app.register(fastifyStatic, { root: webRoot, wildcard: false, index: ['index.html'] });
-    app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/') || req.method !== 'GET') return reply.code(404).send({ error: 'not_found' });
-      return reply.sendFile('index.html');
-    });
-  }
+  const serveSpa = !!webRoot && existsSync(webRoot);
+  if (serveSpa) await app.register(fastifyStatic, { root: webRoot!, wildcard: false, index: ['index.html'] });
+  app.setNotFoundHandler((req, reply) => {
+    if (serveSpa && req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+    return reply.code(404).send({ error: 'not_found', message: 'Not found.' });
+  });
   return { app, ctx, db };
 }
+

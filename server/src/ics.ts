@@ -1,7 +1,8 @@
 import type { Block } from './bookingRules';
 
 function esc(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, ' ').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
 }
 
 /** Fold a content line to 75 octets, per RFC 5545. */
@@ -46,7 +47,7 @@ export function buildIcs(station: string, year: number, blocks: Block[], nowMs: 
       `DTSTART:${stamp(b.startMs)}`,
       `DTEND:${stamp(b.endMs)}`,
       `SUMMARY:${esc(`${station}: ${b.userCallsign} ${b.band} ${b.mode}`)}`,
-      `DESCRIPTION:${esc(`Operator ${b.userCallsign} on ${station}, ${b.band} ${b.mode}. Times are UTC.`)}`,
+      `DESCRIPTION:${esc(`Operator ${b.userCallsign} on ${station}, ${b.band} ${b.mode}. Times are UTC.${b.note ? ` Note: ${b.note}` : ''}`)}`,
       'END:VEVENT',
     );
   }

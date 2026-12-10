@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { validateConfig } from '../src/config';
 import { expandSlots, findConflict, mergeBlocks, parseUtc, windowBounds, type ExistingBooking } from '../src/bookingRules';
-import { normalizeCallsign } from '../src/auth';
 import { buildIcs } from '../src/ics';
+import { fmtRangeUtc } from '../src/format';
 
 const cfg = validateConfig({
   year: 2026,
   callsigns: ['YT26YOTA', 'YU26YOTA'],
+  allowedPrefixes: ['YT', 'YU'],
   bands: ['20m', '40m'],
   modes: ['SSB', 'CW'],
   startUtc: '2026-12-01T00:00:00Z',
@@ -110,11 +111,13 @@ describe('mergeBlocks / ics / callsign', () => {
     expect(ics).toContain('DTEND:20261210T103000Z');
     expect(ics).toContain('\r\nEND:VCALENDAR\r\n');
   });
-  it('normalizes callsigns', () => {
-    expect(normalizeCallsign(' yt26yota ')).toBe('YT26YOTA');
-    expect(normalizeCallsign('YU1ABC')).toBe('YU1ABC');
-    expect(normalizeCallsign('hello world')).toBeNull();
-    expect(normalizeCallsign('123')).toBeNull();
+  it('conflict names the whole clashing range', () => {
+    const slots = [t('10:00'), t('10:30'), t('11:00'), t('11:30')];
+    const r = findConflict([ex({ id: 1, slotStartMs: t('10:30') }), ex({ id: 2, slotStartMs: t('11:00') })], { ...base, slots });
+    expect(r?.rangeStart).toBe('2026-12-10T10:30:00Z');
+    expect(r?.rangeEnd).toBe('2026-12-10T11:30:00Z');
+    expect(r?.message).toContain('Thu 10 Dec 10:30-11:30 UTC');
+    expect(r?.message).not.toMatch(/T\d\d:\d\d:\d\dZ/);
   });
 });
 
@@ -122,4 +125,13 @@ describe('config', () => {
   it('rejects bad config', () => {
     expect(() => validateConfig({ year: 2026 })).toThrow();
   });
+});
+
+describe('fmtRangeUtc', () => {
+  const t = (s: string) => Date.parse(s);
+  it('same day', () => expect(fmtRangeUtc(t('2026-12-10T12:00:00Z'), t('2026-12-10T14:00:00Z'))).toBe('Thu 10 Dec 12:00-14:00 UTC'));
+  it('last block of the month ends at 00:00 next day', () =>
+    expect(fmtRangeUtc(t('2026-12-31T23:30:00Z'), t('2027-01-01T00:00:00Z'))).toBe('Thu 31 Dec 23:30-00:00 UTC (Fri 1 Jan)'));
+  it('multi-day', () =>
+    expect(fmtRangeUtc(t('2026-12-10T22:00:00Z'), t('2026-12-11T02:00:00Z'))).toBe('Thu 10 Dec 22:00 - Fri 11 Dec 02:00 UTC'));
 });

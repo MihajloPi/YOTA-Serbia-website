@@ -1,42 +1,71 @@
-import { NavLink, Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useApp, useNow } from '../lib/state';
 import { api } from '../lib/api';
-import { BrandMark } from '../theme';
+import { fmtTime } from '../lib/time';
+import { LANGUAGES, useI18n } from '../i18n';
+import { Slot } from '../lib/themeSlots';
+import { markLangChosen } from '../lib/signin';
+import { ThemeToggle } from './ThemeToggle';
 
 export function Header() {
   const { user, setUser, tzMode, setTzMode, localTz, connected, config } = useApp();
+  const { t, lang, setLang } = useI18n();
   const nav = useNavigate();
+  const loc = useLocation();
   const now = useNow(1000);
-  const d = new Date(now);
-  const utc = d.toISOString().slice(11, 19);
-  async function logout() { await api.logout(); setUser(null); nav('/'); }
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [loc.pathname, loc.search]);
+  const utc = new Date(now).toISOString().slice(11, 19);
+  const local = fmtTime(now, localTz);
+
+  async function logout() { await api.logout().catch(() => undefined); setUser(null); nav('/'); }
+  function pickLang(l: (typeof LANGUAGES)[number]['code']) {
+    setLang(l);
+    markLangChosen();
+    if (user) void api.setLang(l).catch(() => undefined);
+  }
   return (
     <header className="site-header">
-      <div className="container">
+      <div className="container header-main">
         <Link to="/" className="brand">
-          <BrandMark />
-          <span>YOTA Serbia<small>{config ? `${config.callsigns.join(' / ')}` : 'Scheduler'}</small></span>
+          <Slot name="BrandMark" />
+          <span>{t('brand.title')}<small>{config ? config.callsigns.join(' / ') : t('brand.subtitle')}</small></span>
         </Link>
-        <nav className="nav" aria-label="Main">
-          <NavLink to="/">Home</NavLink>
-          <NavLink to="/calendar">Calendar</NavLink>
-          {user && <NavLink to="/my-slots">My slots</NavLink>}
-          {user?.role === 'admin' && <NavLink to="/admin">Admin</NavLink>}
+        <button type="button" className="menu-btn" aria-expanded={open} aria-controls="site-nav" onClick={() => setOpen(!open)}>
+          <span aria-hidden="true">{open ? '✕' : '☰'}</span> {t('nav.menu')}
+        </button>
+        <nav id="site-nav" className={`nav${open ? ' open' : ''}`} aria-label={t('nav.main')} onClick={() => setOpen(false)}>
+          <NavLink to="/">{t('nav.home')}</NavLink>
+          <NavLink to="/calendar">{t('nav.calendar')}</NavLink>
+          {user && user.role !== 'admin' && <NavLink to="/my-slots">{t('nav.mySlots')}</NavLink>}
+          {user && user.role !== 'admin' && <NavLink to="/send-log">{t('nav.sendLog')}</NavLink>}
+          <NavLink to="/gallery">{t('nav.gallery')}</NavLink>
+          {user?.role === 'admin' && <NavLink to="/admin">{t('nav.admin')}</NavLink>}
           {user ? (
-            <button className="linklike" onClick={logout}>Log out ({user.callsign})</button>
+            <button className="linklike" onClick={logout}>{t('nav.logout', { callsign: user.callsign })}</button>
           ) : (
-            <NavLink to="/login">Log in</NavLink>
+            <NavLink to="/login">{t('nav.login')}</NavLink>
           )}
         </nav>
-        <div className="row" style={{ width: '100%', justifyContent: 'space-between' }}>
-          <span className="clock" title="Current UTC time"><b>{utc}</b> UTC</span>
-          <div className="seg" role="group" aria-label={`Time display. Local zone is ${localTz}`}>
-            <button aria-pressed={tzMode === 'utc'} onClick={() => setTzMode('utc')}>UTC</button>
-            <button aria-pressed={tzMode === 'local'} onClick={() => setTzMode('local')} title={localTz}>Local</button>
-          </div>
-          <span className="pill" title={connected ? 'Live updates connected' : 'Reconnecting...'}>
-            <span className={`dot${connected ? ' live' : ''}`} />{connected ? 'Live' : 'Offline'}
+      </div>
+      <div className="container header-tools">
+        <div className="clocks" role="timer" aria-label={t('clock.label')}>
+          <span className="clock" title={t('clock.utcTitle')}><span className="clock-tag">UTC</span> <b>{utc}</b></span>
+          <span className="clock" title={localTz}><span className="clock-tag">{t('clock.local')}</span> <b>{local}</b></span>
+          <span className="pill" title={connected ? t('live.connected') : t('live.reconnecting')}>
+              <span className={`dot${connected ? ' live' : ''}`} />{connected ? t('live.on') : t('live.off')}
           </span>
+        </div>
+        <div className="seg" role="group" aria-label={t('tz.group', { zone: localTz })}>
+          <button aria-pressed={tzMode === 'utc'} onClick={() => setTzMode('utc')}>UTC</button>
+          <button aria-pressed={tzMode === 'local'} onClick={() => setTzMode('local')} title={localTz}>{t('tz.local')}</button>
+        </div>
+        <ThemeToggle />
+        <div className="seg" role="group" aria-label={t('lang.group')}>
+          {LANGUAGES.map((l) => (
+            <button key={l.code} lang={l.code} aria-pressed={lang === l.code} title={l.name} aria-label={`${l.short} - ${l.name}`} onClick={() => pickLang(l.code)}>{l.short}</button>
+          ))}
         </div>
       </div>
     </header>

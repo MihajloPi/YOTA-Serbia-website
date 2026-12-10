@@ -1,22 +1,33 @@
-/* THEME: midwinter ham radio. Everything visual that is "theme" lives in this folder.
-   Application CSS (web/src/styles/app.css) consumes only the semantic tokens below. */
+/* THEME: midwinter ham radio + Christmas (navy base, candy-cane red/white accents).
+   Everything visual that is "theme" lives in this folder. Application CSS (web/src/styles/app.css)
+   consumes ONLY the semantic tokens below (the "token contract" documented in architect.md). */
 :root {
   color-scheme: dark;
+  /* decoration strength (overridden for light mode below) */
+  --snow-color: #ffffff;
+  --snow-strength: 1;
+  --art-halo: #ffffff;
+  --art-outline-opacity: 0.18;
+  --art-bulb-white: #ffffff;
+  --art-shadow: rgba(0, 0, 0, 0.35);
   /* surfaces */
   --color-bg: #0b1530;
   --color-bg-elevated: #101e42;
   --color-surface: #14234a;
   --color-surface-2: #1b2d5c;
-  --color-border: #2c3f75;
+  --color-border: #6a7ab2; /* >= 3:1 on bg and surfaces (non-text contrast) */
   --color-overlay: rgba(4, 9, 24, 0.72);
   /* text (all pairs checked >= 4.5:1 on --color-bg / --color-surface) */
   --color-text: #f4f1e8;
   --color-text-muted: #b4bfdc;
-  /* accents */
+  /* accents: gold for links/highlights, Christmas red + white for primary actions */
   --color-accent: #f0c75e;
   --color-accent-hover: #ffd983;
   --color-accent-contrast: #1a1405;
-  --color-secondary: #e5546b;
+  --color-primary: #b3202f; /* white on this = 6.6:1 */
+  --color-primary-hover: #c42b3b; /* white on this = 5.6:1 */
+  --color-primary-contrast: #ffffff;
+  --color-secondary: #c62d42; /* white on this = 5.4:1 */
   --color-secondary-contrast: #ffffff;
   --color-success: #5fcf9a;
   --color-success-bg: #123a2c;
@@ -25,10 +36,13 @@
   --color-focus: #8fd0ff;
   --color-now: #ff7b8f;
   --color-selection: rgba(240, 199, 94, 0.35);
-  --color-grid-line: rgba(180, 191, 220, 0.14);
-  --color-grid-line-strong: rgba(180, 191, 220, 0.3);
+  --color-grid-line: rgba(180, 191, 220, 0.5);
+  --color-grid-line-strong: rgba(180, 191, 220, 0.75);
   --color-disabled-bg: rgba(0, 0, 0, 0.22);
   --color-own-ring: #ffffff;
+  --color-block-border: rgba(0, 0, 0, 0.3);
+  --color-busy: rgba(255, 255, 255, 0.07);
+  --color-busy-line: rgba(255, 255, 255, 0.5);
   --band-text: #0b1530;
   /* shape + type */
   --radius-sm: 8px;
@@ -38,45 +52,113 @@
   --font-display: "Space Grotesk", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   --font-body: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
-  /* hero + page backdrop */
+  /* page backdrop, accents, decorative edges (consumed by app.css as opaque tokens) */
   --gradient-page: radial-gradient(1200px 600px at 80% -10%, #1d3a7a 0%, transparent 60%),
     radial-gradient(900px 500px at -10% 10%, #3a1b4a 0%, transparent 55%), var(--color-bg);
   --gradient-accent: linear-gradient(135deg, #f0c75e, #e5546b);
+  --candy-stripes: repeating-linear-gradient(135deg, #c62d42 0 10px, #ffffff 10px 20px);
+  --header-edge: var(--candy-stripes);
+  --btn-primary-decor: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0) 55%);
+  --btn-primary-edge: inset 0 -3px 0 rgba(255, 255, 255, 0.35);
+  --card-edge: linear-gradient(90deg, #c62d42, #ffffff 50%, #c62d42);
   /* bands: any band name from config maps to --band-<lowercase>; --band-other is the fallback */
-  --band-160m: #f6a5b5;
-  --band-80m: #f5a97a;
-  --band-60m: #f2c177;
-  --band-40m: #f0e07a;
-  --band-30m: #b9e27a;
-  --band-20m: #7fe0a6;
-  --band-17m: #6fe0d2;
-  --band-15m: #7cc9f5;
-  --band-12m: #8fa8f7;
-  --band-10m: #b79bf5;
-  --band-6m: #e39bf0;
-  --band-2m: #f59bc9;
-  --band-70cm: #ffb3a0;
-  --band-satellite: #d5dbe8;
-  --band-other: #cfd6e6;
+  --band-160m: #f6a5b5; --band-80m: #f5a97a; --band-60m: #f2c177; --band-40m: #f0e07a; --band-30m: #b9e27a;
+  --band-20m: #7fe0a6; --band-17m: #6fe0d2; --band-15m: #7cc9f5; --band-12m: #8fa8f7; --band-10m: #b79bf5;
+  --band-6m: #e39bf0; --band-2m: #f59bc9; --band-70cm: #ffb3a0; --band-satellite: #d5dbe8; --band-other: #cfd6e6;
+  /* modes: a texture over the band colour so modes differ by more than text; --mode-<lowercase>, --mode-other fallback */
+  --mode-ssb: none;
+  --mode-cw: repeating-linear-gradient(90deg, rgba(11, 21, 48, 0.2) 0 3px, transparent 3px 9px);
+  --mode-ft8: repeating-linear-gradient(135deg, rgba(11, 21, 48, 0.2) 0 4px, transparent 4px 10px);
+  --mode-ft4: repeating-linear-gradient(45deg, rgba(11, 21, 48, 0.2) 0 4px, transparent 4px 10px);
+  --mode-rtty: repeating-linear-gradient(0deg, rgba(11, 21, 48, 0.2) 0 2px, transparent 2px 7px), repeating-linear-gradient(90deg, rgba(11, 21, 48, 0.2) 0 2px, transparent 2px 7px);
+  --mode-fm: repeating-linear-gradient(0deg, rgba(11, 21, 48, 0.22) 0 2px, transparent 2px 6px);
+  --mode-dmr: radial-gradient(rgba(11, 21, 48, 0.28) 1.6px, transparent 2px) 0 0 / 8px 8px;
+  --mode-other: radial-gradient(rgba(11, 21, 48, 0.22) 1px, transparent 1.4px) 0 0 / 5px 5px;
+  /* Christmas + gear palette used by the SVG art classes (f-*, s-*) */
+  --xmas-red: #d4293d; --xmas-red-2: #a01c2c; --xmas-green: #1f8a5b; --xmas-green-2: #2fae74; --xmas-green-dark: #0f5c3a;
+  --xmas-gold: #f0c75e; --xmas-gold-dark: #c9972b; --xmas-white: #ffffff; --xmas-snow: #eef4ff; --xmas-snow-2: #cfdcf5;
+  --xmas-blue: #4a7fe0; --xmas-wood: #7a4b2a;
+  --gear-body: #2a3558; --gear-panel: #3a4a7a; --gear-dark: #131b34; --gear-metal: #aab4cf; --gear-knob: #55648f;
+  --gear-screen: #a8f0d0; --gear-screen-text: #0f3a2c;
 }
 
-body {
-  background: var(--gradient-page);
-  background-attachment: fixed;
+/* Light mode: same token contract, same names. data-theme is set before first paint by theme-init.js. */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --snow-color: #5f7fbd;
+  --snow-strength: 0.8;
+  --art-halo: #3a5fb0;
+  --art-outline-opacity: 0.5;
+  --art-bulb-white: #9fb4e0;
+  --art-shadow: rgba(20, 33, 61, 0.18);
+  --color-bg: #f4f7fc;
+  --color-bg-elevated: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-2: #e8eef9;
+  --color-border: #66719a;
+  --color-overlay: rgba(20, 33, 61, 0.55);
+  --color-text: #14213d;
+  --color-text-muted: #46536f;
+  --color-accent: #7a5200;
+  --color-accent-hover: #5c3e00;
+  --color-accent-contrast: #ffffff;
+  --color-primary: #b3202f;
+  --color-primary-hover: #96192a;
+  --color-success: #0f6039;
+  --color-success-bg: #dcf3e7;
+  --color-danger: #a3112b;
+  --color-danger-bg: #fde4e8;
+  --color-focus: #0b62c4;
+  --color-now: #c4142f;
+  --color-selection: rgba(122, 82, 0, 0.25);
+  --color-grid-line: rgba(70, 83, 111, 0.45);
+  --color-grid-line-strong: rgba(70, 83, 111, 0.72);
+  --color-disabled-bg: rgba(20, 33, 61, 0.1);
+  --color-own-ring: #14213d;
+  --color-block-border: rgba(0, 0, 0, 0.58);
+  --color-busy: rgba(20, 33, 61, 0.08);
+  --color-busy-line: rgba(20, 33, 61, 0.6);
+  --shadow: 0 8px 24px rgba(20, 33, 61, 0.14);
+  --gradient-page: radial-gradient(1200px 600px at 80% -10%, #dbe7ff 0%, transparent 60%),
+    radial-gradient(900px 500px at -10% 10%, #f6e1ee 0%, transparent 55%), var(--color-bg);
+  --gradient-accent: linear-gradient(135deg, #7a5200, #b3202f);
+  --candy-stripes: repeating-linear-gradient(135deg, #c62d42 0 10px, #f1b6bf 10px 20px);
+  --header-edge: var(--candy-stripes);
+  --card-edge: linear-gradient(90deg, #c62d42, #e0a12b 50%, #c62d42);
+  --xmas-gold: #d9a323; --xmas-gold-dark: #9a6f10; --xmas-snow: #d6e2f8; --xmas-snow-2: #bfcff0;
+  --gear-metal: #66749a;
 }
+
+body { background: var(--gradient-page); background-attachment: fixed; }
+
+/* ---------- SVG art colour classes ---------- */
+.theme-art { display: block; overflow: visible; }
+.f-red { fill: var(--xmas-red); } .f-red2 { fill: var(--xmas-red-2); }
+.f-green { fill: var(--xmas-green); } .f-green2 { fill: var(--xmas-green-2); }
+.f-gold { fill: var(--xmas-gold); } .f-white { fill: var(--xmas-white); } .f-blue { fill: var(--xmas-blue); }
+.f-snow { fill: var(--xmas-snow); } .f-snow2 { fill: var(--xmas-snow-2); } .f-wood { fill: var(--xmas-wood); }
+.f-body { fill: var(--gear-body); } .f-panel { fill: var(--gear-panel); } .f-dark { fill: var(--gear-dark); }
+.f-metal { fill: var(--gear-metal); } .f-knob { fill: var(--gear-knob); } .f-screen { fill: var(--gear-screen); }
+.f-screen-text { fill: var(--gear-screen-text); }
+.s-gold { stroke: var(--xmas-gold); } .s-gold-dark { stroke: var(--xmas-gold-dark); } .s-white { stroke: var(--xmas-white); }
+.s-red { stroke: var(--xmas-red); } .s-green-dark { stroke: var(--xmas-green-dark); } .s-wood { stroke: var(--xmas-wood); }
+.s-metal { stroke: var(--gear-metal); } .s-dark { stroke: var(--gear-dark); } .s-panel { stroke: var(--gear-panel); }
+.s-screen-text { stroke: var(--gear-screen-text); } .s-wire { stroke: var(--gear-metal); opacity: 0.55; } .s-outline { stroke: #000; opacity: var(--art-outline-opacity); }
+.f-halo { fill: var(--art-halo); }
+.bulb-white .f-white { fill: var(--art-bulb-white); }
+.bulb-red .f-red, .bulb-gold .f-gold, .bulb-green .f-green, .bulb-blue .f-blue { filter: drop-shadow(0 0 4px currentColor); }
+.bulb { animation: twinkle 2.6s ease-in-out infinite; }
 
 /* ---------- decorative components ---------- */
 .theme-backdrop { position: fixed; inset: 0; pointer-events: none; z-index: -1; overflow: hidden; }
-.theme-snow .flake {
-  position: absolute; top: -12px; width: var(--s); height: var(--s); border-radius: 50%;
-  background: #fff; opacity: var(--o); left: var(--x);
-  animation: snowfall var(--d) linear var(--delay) infinite;
-}
+.theme-snow .flake { position: absolute; top: -12px; left: var(--x); width: var(--s); height: var(--s); border-radius: 50%; background: var(--snow-color); opacity: calc(var(--o) * var(--snow-strength)); animation: snowfall var(--d) linear var(--delay) infinite; }
 @keyframes snowfall {
   0% { transform: translate3d(0, -10px, 0); }
-  50% { transform: translate3d(var(--drift), 50vh, 0); }
+  33% { transform: translate3d(var(--drift), 35vh, 0); }
+  66% { transform: translate3d(var(--drift2), 70vh, 0); }
   100% { transform: translate3d(0, 105vh, 0); }
 }
+@media (max-width: 599px) { .theme-snow .flake:nth-child(n + 51) { display: none; } }
 .theme-waves { position: absolute; left: 0; right: 0; width: 100%; color: var(--color-accent); }
 .theme-waves path { fill: none; stroke: currentColor; stroke-linecap: round; }
 .theme-waves .w1 { animation: wave-shift 14s linear infinite; opacity: 0.35; }
@@ -90,14 +172,57 @@ body {
 @keyframes ring-pulse { 0% { opacity: 0.9; transform: scale(0.4); } 100% { opacity: 0; transform: scale(1.6); } }
 .theme-antenna .light { animation: twinkle 2.4s ease-in-out infinite; }
 .theme-antenna .light:nth-of-type(odd) { animation-delay: 0.8s; }
-@keyframes twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 .theme-morse { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--color-text-muted); font-family: var(--font-mono); font-size: 0.85rem; letter-spacing: 0.08em; }
 .theme-morse svg { color: var(--color-accent); }
 .theme-morse .rule { flex: 1; height: 1px; background: linear-gradient(90deg, transparent, var(--color-border), transparent); }
 
-@media (prefers-reduced-motion: reduce) {
-  .theme-snow { display: none; }
-  .theme-waves path, .theme-antenna .ring, .theme-antenna .light { animation: none !important; }
-  .theme-antenna .ring { opacity: 0.35; transform: none; }
+/* candy-cane divider */
+.theme-candy { height: 8px; border-radius: 999px; background: var(--candy-stripes); opacity: 0.9; margin: 28px 0; }
+
+/* hero scene */
+.theme-hero-scene { width: 100%; height: auto; max-width: 560px; display: block; margin: 0 auto; filter: drop-shadow(0 12px 24px var(--art-shadow)); }
+
+/* gear bento: each tile is a card with an illustration and a plain-text caption */
+.gear-bento { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.gear-tile { margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 12px 12px; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--color-surface) 85%, transparent); box-shadow: var(--shadow); text-align: center; }
+.gear-tile .gear-art { display: flex; align-items: center; justify-content: center; flex: 1; width: 100%; }
+.gear-tile svg { width: auto; max-width: 100%; max-height: 150px; height: 150px; }
+.gear-tile.t-base svg, .gear-tile.t-mobile svg { height: 110px; width: 100%; }
+.gear-tile figcaption { font-size: 0.9rem; color: var(--color-text-muted); font-weight: 600; }
+.gear-tile.t-hh { grid-row: span 2; }
+.gear-tile.t-hh svg { height: 260px; }
+@media (min-width: 760px) {
+  .gear-bento { grid-template-columns: 1fr 1.6fr 1fr; }
+  .gear-tile.t-base { grid-column: 2; } .gear-tile.t-mobile { grid-column: 2; }
+  .gear-tile.t-hh { grid-column: 1; grid-row: 1 / span 2; }
+  .gear-tile.t-mic { grid-column: 3; grid-row: 1; } .gear-tile.t-yagi { grid-column: 3; grid-row: 2; }
 }
 
+/* footer art */
+.theme-footer-art { margin-top: 24px; }
+.theme-footer-art > svg { width: 100%; height: 48px; }
+.theme-footer-art .footer-row { display: flex; justify-content: center; align-items: flex-end; gap: clamp(8px, 2vw, 22px); padding: 6px 12px 0; overflow: hidden; }
+.theme-footer-art .footer-row svg { height: 56px; width: auto; flex: none; opacity: 0.92; }
+.theme-footer-art .footer-row svg:nth-child(n+6) { display: none; }
+@media (min-width: 700px) { .theme-footer-art .footer-row svg:nth-child(n+6) { display: block; } }
+
+/* auth + empty art */
+.theme-auth-art { position: relative; display: none; min-height: 280px; }
+.theme-auth-art .a-tree { position: absolute; left: 6%; bottom: 0; height: 260px; width: auto; }
+.theme-auth-art .a-hh { position: absolute; right: 12%; bottom: 0; height: 170px; width: auto; }
+.theme-auth-art .a-holly { position: absolute; right: 2%; bottom: 150px; height: 70px; width: auto; }
+@media (min-width: 820px) { .theme-auth-art { display: block; } }
+.theme-empty-art { position: relative; height: 150px; display: flex; justify-content: center; align-items: flex-end; gap: 14px; margin-bottom: 8px; }
+.theme-empty-art svg { height: 130px; width: auto; }
+.theme-empty-art .e-hh { height: 120px; } .theme-empty-art .e-cane { height: 100px; }
+
+/* card top edge + header edge used through tokens */
+.card-festive { position: relative; }
+.card-festive::before { content: ""; position: absolute; left: 18px; right: 18px; top: -1px; height: 4px; border-radius: 0 0 6px 6px; background: var(--card-edge); }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-snow { display: none; }
+  .theme-waves path, .theme-antenna .ring, .theme-antenna .light, .bulb { animation: none !important; }
+  .theme-antenna .ring { opacity: 0.35; transform: none; }
+}

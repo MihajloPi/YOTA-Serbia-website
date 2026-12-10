@@ -3,7 +3,7 @@ import { SLOT_MS } from './time';
 
 export interface Span {
   key: string; station: string; callsign: string; band: string; mode: string;
-  startMs: number; endMs: number; ids: number[];
+  startMs: number; endMs: number; ids: number[]; note: string;
 }
 
 /** Merge adjacent 30-minute rows of the same station/operator/band/mode into spans. */
@@ -12,17 +12,17 @@ export function mergeSpans(rows: Booking[]): Span[] {
     .map((b) => ({ ...b, s: Date.parse(b.start) }))
     .sort((a, b) =>
       a.station.localeCompare(b.station) || a.callsign.localeCompare(b.callsign) ||
-      a.band.localeCompare(b.band) || a.mode.localeCompare(b.mode) || a.s - b.s);
+      a.band.localeCompare(b.band) || a.mode.localeCompare(b.mode) || (a.note ?? '').localeCompare(b.note ?? '') || a.s - b.s);
   const out: Span[] = [];
   for (const r of sorted) {
     const last = out[out.length - 1];
     if (last && last.station === r.station && last.callsign === r.callsign && last.band === r.band &&
-        last.mode === r.mode && last.endMs === r.s) {
+        last.mode === r.mode && last.note === (r.note ?? '') && last.endMs === r.s) {
       last.endMs = r.s + SLOT_MS;
       last.ids.push(r.id);
     } else {
       out.push({ key: `${r.station}-${r.callsign}-${r.band}-${r.mode}-${r.s}`, station: r.station, callsign: r.callsign,
-        band: r.band, mode: r.mode, startMs: r.s, endMs: r.s + SLOT_MS, ids: [r.id] });
+        band: r.band, mode: r.mode, startMs: r.s, endMs: r.s + SLOT_MS, ids: [r.id], note: r.note ?? '' });
     }
   }
   return out.sort((a, b) => a.startMs - b.startMs);

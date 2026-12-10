@@ -1,8 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import { type Ctx, requireUser } from '../ctx';
+import { type Ctx, requireUser, requireVerified } from '../ctx';
+import { bookingEmail } from '../emails';
 import {
   type ExistingBooking,
+  type RuleError,
   SLOT_MS,
+  cancelLocked,
   expandSlots,
   findConflict,
   parseUtc,
@@ -10,7 +13,7 @@ import {
   validateChoice,
 } from '../bookingRules';
 
-interface Row {
+export interface Row {
   id: number;
   station_callsign: string;
   user_id: number;
@@ -18,9 +21,10 @@ interface Row {
   band: string;
   mode: string;
   slot_start_utc: string;
+  note: string;
 }
 
-const SELECT = `SELECT b.id, b.station_callsign, b.user_id, u.callsign, b.band, b.mode, b.slot_start_utc
+export const SELECT = `SELECT b.id, b.station_callsign, b.user_id, u.callsign, b.band, b.mode, b.slot_start_utc, b.note
                 FROM bookings b JOIN users u ON u.id = b.user_id`;
 
 export function toExisting(r: Row): ExistingBooking {
@@ -32,6 +36,7 @@ export function toExisting(r: Row): ExistingBooking {
     band: r.band,
     mode: r.mode,
     slotStartMs: Date.parse(r.slot_start_utc),
+    note: r.note,
   };
 }
 
@@ -44,7 +49,72 @@ export function publicBooking(b: ExistingBooking) {
     mode: b.mode,
     start: toIso(b.slotStartMs),
     end: toIso(b.slotStartMs + SLOT_MS),
+    note: b.note ?? '',
   };
+}
+export type PublicBooking = ReturnType<typeof publicBooking>;
+
+export interface NewBooking {
+  station: string;
+  band: string;
+  mode: string;
+  userId: number;
+  userCallsign: string;
+  slots: number[];
+  note: string;
+  /** Created or edited by the admin (no confirmation email was sent). */
+  byAdmin?: boolean;
+}
+
+class Conflict extends Error {
+  constructor(public rule: RuleError) {
+    super(rule.message);
+  }
+}
+
+/**
+ * Atomically (optionally delete `replaceIds` and) insert a booking, applying the conflict rules.
+ * On conflict nothing changes at all.
+ */
+export function writeBooking(ctx: Ctx, n: NewBooking, replaceIds: number[] = []): { created: PublicBooking[] } | { conflict: RuleError } {
+  const { db, cfg } = ctx;
+  const createdAt = new Date(ctx.now()).toISOString();
+  const first = n.slots[0];
+  const last = n.slots[n.slots.length - 1];
+  const run = db.transaction(() => {
+    const del = db.prepare('DELETE FROM bookings WHERE id = ?');
+    for (const id of replaceIds) del.run(id);
+    // existing rows in range that could matter: same station OR same user
+    const rows = db
+      .prepare(
+        `${SELECT} WHERE b.event_year = ? AND b.slot_start_utc >= ? AND b.slot_start_utc <= ?
+         AND (b.station_callsign = ? OR b.user_id = ?)`,
+      )
+      .all(cfg.year, toIso(first), toIso(last), n.station, n.userId) as Row[];
+    const conflict = findConflict(rows.map(toExisting), n);
+    if (conflict) throw new Conflict(conflict); // rolls the deletes back too
+    const insert = db.prepare(
+      'INSERT INTO bookings(event_year, station_callsign, user_id, band, mode, slot_start_utc, created_at, note, by_admin) VALUES (?,?,?,?,?,?,?,?,?)',
+    );
+    return n.slots.map((s) =>
+      publicBooking({
+        id: Number(insert.run(cfg.year, n.station, n.userId, n.band, n.mode, toIso(s), createdAt, n.note, n.byAdmin ? 1 : 0).lastInsertRowid),
+        station: n.station,
+        userId: n.userId,
+        userCallsign: n.userCallsign,
+        band: n.band,
+        mode: n.mode,
+        slotStartMs: s,
+        note: n.note,
+      }),
+    );
+  });
+  try {
+    return { created: run() };
+  } catch (e) {
+    if (e instanceof Conflict) return { conflict: e.rule };
+    throw e;
+  }
 }
 
 export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
@@ -53,10 +123,12 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/config', async () => ({
     year: cfg.year,
     callsigns: cfg.callsigns,
+    allowedPrefixes: cfg.allowedPrefixes,
     bands: cfg.bands,
     modes: cfg.modes,
     startUtc: cfg.startUtc,
     endUtc: cfg.endUtc,
+    cancelLockHours: cfg.cancelLockHours,
     now: toIso(ctx.now()),
   }));
 
@@ -95,55 +167,43 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.post('/api/bookings', async (req, reply) => {
-    const u = requireUser(ctx, req, reply);
+    const u = requireVerified(ctx, req, reply);
     if (!u) return;
+    // the admin account is not a station operator; it books FOR operators via /api/admin/bookings
+    if (u.role === 'admin')
+      return reply.code(403).send({ error: 'admin_cannot_book', message: 'The admin account does not operate. Create a booking for an operator instead.' });
+    if (u.banned)
+      return reply.code(403).send({ error: 'banned', message: 'Booking is paused for your account because log deadlines were missed. You can still send logs.' });
+    if (!u.firstName || !u.lastName)
+      return reply.code(403).send({ error: 'name_required', message: 'Add your first and last name before booking.' });
     const b = (req.body ?? {}) as Record<string, unknown>;
     const choiceErr = validateChoice(cfg, b.station, b.band, b.mode);
     if (choiceErr) return reply.code(choiceErr.status).send({ error: choiceErr.code, ...choiceErr });
     const station = (b.station as string).toUpperCase();
     const band = b.band as string;
     const mode = b.mode as string;
-    const sl = expandSlots(cfg, b.start, b.end, ctx.now(), u.role === 'admin');
+    const sl = expandSlots(cfg, b.start, b.end, ctx.now(), false);
     if (!sl.ok) return reply.code(sl.error.status).send({ error: sl.error.code, ...sl.error });
-    const first = sl.slots[0];
-    const last = sl.slots[sl.slots.length - 1];
 
-    const insert = db.prepare(
-      'INSERT INTO bookings(event_year, station_callsign, user_id, band, mode, slot_start_utc, created_at) VALUES (?,?,?,?,?,?,?)',
-    );
-    const createdAt = new Date(ctx.now()).toISOString();
-    const run = db.transaction(() => {
-      // existing rows in range that could matter: same station OR same user
-      const rows = db
-        .prepare(
-          `${SELECT} WHERE b.event_year = ? AND b.slot_start_utc >= ? AND b.slot_start_utc <= ?
-           AND (b.station_callsign = ? OR b.user_id = ?)`,
-        )
-        .all(cfg.year, toIso(first), toIso(last), station, u.id) as Row[];
-      const conflict = findConflict(rows.map(toExisting), { station, band, mode, userId: u.id, slots: sl.slots });
-      if (conflict) return { conflict };
-      const ids: number[] = [];
-      for (const s of sl.slots) ids.push(Number(insert.run(cfg.year, station, u.id, band, mode, toIso(s), createdAt).lastInsertRowid));
-      return { ids };
-    });
-    const res = run();
-    if ('conflict' in res && res.conflict) {
-      const c = res.conflict;
-      return reply.code(c.status).send({ error: c.code, ...c });
+    const res = writeBooking(ctx, { station, band, mode, userId: u.id, userCallsign: u.callsign, slots: sl.slots, note: '' });
+    if ('conflict' in res) return reply.code(res.conflict.status).send({ error: res.conflict.code, ...res.conflict });
+    ctx.hub.broadcast({ type: 'booking.created', bookings: res.created });
+    // Confirmation email: fire-and-forget, can never fail or delay the booking.
+    try {
+      if (u.email)
+        ctx.mailer.enqueue(
+          bookingEmail(
+            u.email,
+            { callsign: u.callsign, firstName: u.firstName, station, band, mode, startMs: sl.slots[0], endMs: sl.slots[sl.slots.length - 1] + SLOT_MS, lockHours: cfg.cancelLockHours },
+            `${ctx.publicUrl.replace(/\/+$/, '')}/my-slots`,
+            u.lang,
+            ctx.publicUrl,
+          ),
+        );
+    } catch (e) {
+      app.log.error({ err: e }, 'booking confirmation email failed');
     }
-    const created = sl.slots.map((s, i) =>
-      publicBooking({
-        id: (res as { ids: number[] }).ids[i],
-        station,
-        userId: u.id,
-        userCallsign: u.callsign,
-        band,
-        mode,
-        slotStartMs: s,
-      }),
-    );
-    ctx.hub.broadcast({ type: 'booking.created', bookings: created });
-    return reply.code(201).send({ bookings: created });
+    return reply.code(201).send({ bookings: res.created });
   });
 
   // Cancel one or many blocks atomically: POST /api/bookings/cancel {ids:[...]}
@@ -158,9 +218,18 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     for (const r of rows) {
       if (u.role !== 'admin') {
         if (r.user_id !== u.id) return { status: 403, error: 'forbidden', message: 'You can only cancel your own bookings.' };
-        if (Date.parse(r.slot_start_utc) + SLOT_MS <= now)
-          return { status: 400, error: 'in_past', message: 'That time has already passed.' };
       }
+    }
+    // per block and all-or-nothing: one locked block in the selection cancels nothing
+    if (u.role !== 'admin') {
+      const locked = rows.filter((r) => cancelLocked(Date.parse(r.slot_start_utc), now, cfg.cancelLockHours)).map((r) => r.id);
+      if (locked.length)
+        return {
+          status: 409,
+          error: 'cancel_locked',
+          message: `A block can no longer be cancelled less than ${cfg.cancelLockHours} hours before it starts. Ask the admin.`,
+          lockedIds: locked,
+        };
     }
     db.transaction(() => {
       const del = db.prepare('DELETE FROM bookings WHERE id = ?');
@@ -184,7 +253,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     const u = requireUser(ctx, req, reply);
     if (!u) return;
     const ids = (req.body as { ids?: unknown } | null)?.ids;
-    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500 || !ids.every((i) => Number.isInteger(i)))
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1500 || !ids.every((i) => Number.isInteger(i)))
       return reply.code(400).send({ error: 'invalid_ids', message: 'ids must be a non-empty array of integers.' });
     const r = cancel(ids as number[], u);
     return reply.code(r.status).send(r);

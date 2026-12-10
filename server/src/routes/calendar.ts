@@ -13,7 +13,7 @@ export function calendarRoutes(app: FastifyInstance, ctx: Ctx) {
       return reply.code(404).send({ error: 'not_found', message: 'Unknown station.' });
     const rows = ctx.db
       .prepare(
-        `SELECT b.id, b.station_callsign, b.user_id, u.callsign, b.band, b.mode, b.slot_start_utc
+        `SELECT b.id, b.station_callsign, b.user_id, u.callsign, b.band, b.mode, b.slot_start_utc, b.note
          FROM bookings b JOIN users u ON u.id = b.user_id
          WHERE b.event_year = ? AND b.station_callsign = ? ORDER BY b.slot_start_utc`,
       )
@@ -22,7 +22,8 @@ export function calendarRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply
       .header('Content-Type', 'text/calendar; charset=utf-8')
       .header('Content-Disposition', `inline; filename="${station}.ics"`)
-      .header('Cache-Control', 'public, max-age=300')
+      .header('Cache-Control', 'public, max-age=60')
       .send(ics);
   });
 }
+

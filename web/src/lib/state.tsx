@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { api, type Booking, type EventConfig, type User } from './api';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { AUTH_LOST, api, type Booking, type EventConfig, type User } from './api';
 import { browserTz, zoneFor, type TzMode } from './time';
 
 interface AppState {
@@ -9,6 +10,10 @@ interface AppState {
   bookings: Booking[];
   addBookings: (b: Booking[]) => void;
   removeIds: (ids: number[]) => void;
+  /** Remove ids and insert-or-replace bookings (admin edits, notes). */
+  updateBookings: (removedIds: number[], b: Booking[]) => void;
+  /** Short success message at the bottom of the screen. */
+  toast: (message: string) => void;
   connected: boolean;
   tzMode: TzMode;
   setTzMode: (m: TzMode) => void;
@@ -34,7 +39,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [tzMode, setTzModeState] = useState<TzMode>(() => (localStorage.getItem('tzMode') === 'local' ? 'local' : 'utc'));
   const localTz = useMemo(() => browserTz(), []);
-  const alive = useRef(true);
+  const [toastText, setToastText] = useState('');
+  const toastTimer = useRef<number | undefined>(undefined);
+  const toast = useCallback((m: string) => {
+    window.clearTimeout(toastTimer.current);
+    setToastText(m);
+    toastTimer.current = window.setTimeout(() => setToastText(''), 4000);
+  }, []);
+  const nav = useNavigate();
+  const loc = useLocation();
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
 
   const setTzMode = useCallback((m: TzMode) => { localStorage.setItem('tzMode', m); setTzModeState(m); }, []);
 
@@ -42,7 +57,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       setBookings((await api.bookings()).bookings);
       setError(null);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError('load'); }
   }, []);
 
   useEffect(() => {
@@ -51,14 +66,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const [c, m] = await Promise.all([api.config(), api.me()]);
         setConfig(c); setUser(m.user);
         await reload();
-      } catch (e) { setError((e as Error).message); }
+      } catch (e) { setError('load'); }
       setReady(true);
     })();
   }, [reload]);
 
+  // A revoked/expired session sends the user to the login page.
+  const lost = useCallback(() => {
+    if (!userRef.current) return;
+    userRef.current = null;
+    nav('/login?expired=1');
+    setUser(null);
+  }, [nav]);
+  const checkSession = useCallback(() => {
+    if (userRef.current) void api.me().then((m) => { if (!m.user) lost(); }).catch(() => undefined);
+  }, [lost]);
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === 'visible') checkSession(); };
+    window.addEventListener(AUTH_LOST, lost);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { window.removeEventListener(AUTH_LOST, lost); document.removeEventListener('visibilitychange', onVisible); };
+  }, [lost, checkSession]);
+  useEffect(checkSession, [loc.pathname, checkSession]);
+
   // Live updates over WebSocket with auto-reconnect.
   useEffect(() => {
-    alive.current = true;
+    // per effect instance: a socket closed by cleanup must never reconnect (one socket per tab)
+    let stopped = false;
     let ws: WebSocket | null = null;
     let timer: number | undefined;
     let delay = 1000;
@@ -71,17 +105,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const m = JSON.parse(ev.data);
           if (m.type === 'booking.created') addBookings(m.bookings);
           else if (m.type === 'booking.deleted') removeIds(m.ids);
+          else if (m.type === 'booking.updated') updateBookings(m.removedIds, m.bookings);
         } catch { /* ignore */ }
       };
       ws.onclose = () => {
         setConnected(false);
-        if (!alive.current) return;
+        if (stopped) return;
         timer = window.setTimeout(connect, delay);
         delay = Math.min(delay * 2, 15000);
       };
     };
     connect();
-    return () => { alive.current = false; window.clearTimeout(timer); ws?.close(); };
+    return () => { stopped = true; window.clearTimeout(timer); ws?.close(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -97,11 +132,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setBookings((cur) => (cur.some((x) => s.has(x.id)) ? cur.filter((x) => !s.has(x.id)) : cur));
   }
 
+  function updateBookings(removedIds: number[], b: Booking[]) {
+    const gone = new Set([...removedIds, ...b.map((x) => x.id)]);
+    setBookings((cur) => [...cur.filter((x) => !gone.has(x.id)), ...b]);
+  }
+
   const value: AppState = {
-    config, user, setUser, bookings, addBookings, removeIds, connected,
+    config, user, setUser, bookings, addBookings, removeIds, updateBookings, toast, connected,
     tzMode, setTzMode, tz: zoneFor(tzMode, localTz), localTz, ready, error,
   };
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={value}>
+      {children}
+      <div className="toast-wrap" role="status" aria-live="polite">{toastText && <div className="toast">{toastText}</div>}</div>
+    </Ctx.Provider>
+  );
 }
 
 /** Ticks every `ms` so "now" displays stay current. */

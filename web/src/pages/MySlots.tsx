@@ -1,68 +1,84 @@
 import { useMemo, useState } from 'react';
-import { Navigate } from 'react-router-dom';
-import { ApiError, api } from '../lib/api';
+import { Link, Navigate } from 'react-router-dom';
 import { useApp } from '../lib/state';
+import { useI18n } from '../i18n';
+import { NameForm } from '../components/NameFields';
+import { ChangePassword } from '../components/ChangePassword';
 import { mergeSpans, type Span } from '../lib/spans';
 import { BandChip } from '../components/BandChip';
-import { CopyField } from '../components/CopyField';
-import { CancelDialog } from '../components/BookingDialog';
-import { fmtDateTime, fmtTime } from '../lib/time';
+import { FeedLinks } from '../components/FeedLinks';
+import { ManageDialog } from '../components/BookingDialog';
+import { SLOT_MS, cancelLocked, fmtSpan } from '../lib/time';
+import { Slot } from '../lib/themeSlots';
+
+const hoursOf = (spans: Span[]) => spans.reduce((n, s) => n + (s.endMs - s.startMs) / SLOT_MS, 0) / 2;
 
 export function MySlots() {
   const { user, bookings, config, tz } = useApp();
-  const [cancelling, setCancelling] = useState<Span | null>(null);
-  const [cur, setCur] = useState('');
-  const [next, setNext] = useState('');
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const { t, tp, locale } = useI18n();
+  const [managing, setManaging] = useState<Span | null>(null);
   const mine = useMemo(() => mergeSpans(bookings.filter((b) => b.callsign === user?.callsign)), [bookings, user]);
   if (!user) return <Navigate to="/login" replace />;
+  if (user.role === 'admin') return <Navigate to="/admin" replace />;
   const now = Date.now();
-  const suffix = tz === 'UTC' ? 'UTC' : 'local';
-  async function change(e: React.FormEvent) {
-    e.preventDefault();
-    try { await api.changePassword(cur, next); setMsg({ ok: true, text: 'Password changed.' }); setCur(''); setNext(''); }
-    catch (ex) { setMsg({ ok: false, text: ex instanceof ApiError ? ex.message : 'Failed.' }); }
-  }
+  const hours = config?.cancelLockHours ?? 12;
+  const upcoming = mine.filter((s) => s.endMs > now);
+  const past = mine.filter((s) => s.endMs <= now).reverse();
+  const suffix = tz === 'UTC' ? 'UTC' : t('tz.local').toLowerCase();
+  const fmtH = (h: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(h);
+
+  const card = (s: Span, canCancel: boolean) => (
+    <li key={s.key} className="slot-card">
+      <div className="slot-main">
+        <span className="mono slot-station">{s.station}</span>
+        <BandChip band={s.band} mode={s.mode} />
+        <span className="muted">{tp('slots.hours', (s.endMs - s.startMs) / SLOT_MS / 2, { h: fmtH((s.endMs - s.startMs) / SLOT_MS / 2) })}</span>
+      </div>
+      <div className="slot-when">{fmtSpan(s.startMs, s.endMs, tz, suffix)}</div>
+      {s.note && <div className="note-text">{t('note.label')}: {s.note}</div>}
+      {canCancel && cancelLocked(s.startMs, now, hours) && <div className="muted">{t('lock.rule', { hours })}</div>}
+      {/* no button when even the last block of the booking is locked */}
+      {canCancel && !cancelLocked(s.endMs - SLOT_MS, now, hours) && <button className="btn small danger" onClick={() => setManaging(s)}>{t('slots.manage')}</button>}
+      {canCancel && cancelLocked(s.endMs - SLOT_MS, now, hours) && <span className="pill">{t('lock.tag')}</span>}
+    </li>
+  );
   return (
     <div className="container">
-      <h1 style={{ fontSize: 'clamp(1.6rem,4vw,2.4rem)' }}>My slots</h1>
-      <div className="card">
-        {mine.length === 0 ? <p className="muted">You have no bookings yet. Open the calendar and tap a time to book.</p> : (
-          <div className="table-wrap">
-            <table>
-              <caption className="sr-only">Your bookings (times in {suffix})</caption>
-              <thead><tr><th>Callsign</th><th>When ({suffix})</th><th>Band / mode</th><th /></tr></thead>
-              <tbody>
-                {mine.map((s) => (
-                  <tr key={s.key}>
-                    <td className="mono">{s.station}</td>
-                    <td>{fmtDateTime(s.startMs, tz)} - {fmtTime(s.endMs, tz)}</td>
-                    <td><BandChip band={s.band} mode={s.mode} /></td>
-                    <td>{s.endMs > now && <button className="btn small danger" onClick={() => setCancelling(s)}>Cancel</button>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <h1 style={{ fontSize: 'clamp(1.6rem,4vw,2.4rem)' }}>{t('slots.title')}</h1>
+      {!user.emailVerified && <div className="alert error" role="alert">{t('verify.bookingBlocked')} <Link to="/verify-email">{t('verify.go')}</Link></div>}
+      <div className="card card-festive">
+        {mine.length === 0 ? (
+          <div className="empty">
+            <Slot name="EmptyArt" kind="slots" />
+            <p className="muted">{t('slots.empty')}</p>
+            <Link className="btn primary" to="/calendar">{t('slots.openCalendar')}</Link>
           </div>
+        ) : (
+          <>
+            <p className="totals" role="status">{t('slots.total', { total: fmtH(hoursOf(mine)), up: fmtH(hoursOf(upcoming)), past: fmtH(hoursOf(past)) })}</p>
+            <h2>{t('slots.upcoming')} ({upcoming.length})</h2>
+            {upcoming.length ? <ul className="slot-list" aria-label={t('slots.upcoming')}>{upcoming.map((s) => card(s, true))}</ul> : <p className="muted">{t('slots.noUpcoming')}</p>}
+            <h2 style={{ marginTop: 22 }}>{t('slots.past')} ({past.length})</h2>
+            {past.length ? <ul className="slot-list past" aria-label={t('slots.past')}>{past.map((s) => card(s, false))}</ul> : <p className="muted">{t('slots.noPast')}</p>}
+          </>
         )}
       </div>
       <div className="grid two" style={{ marginTop: 16 }}>
         <section className="card">
-          <h2>Calendar feeds</h2>
-          <p className="muted">Subscribe once; the feed updates automatically.</p>
-          {config?.callsigns.map((cs) => <CopyField key={cs} label={`${cs} (.ics)`} value={`${location.origin}/api/calendar/${cs}.ics`} />)}
+          <h2>{t('slots.feeds')}</h2>
+          <p className="muted">{t('slots.feedsHelp')}</p>
+          {config?.callsigns.map((cs) => (
+            <div key={cs} style={{ marginBottom: 14 }}><b className="mono">{cs}</b><FeedLinks station={cs} /></div>
+          ))}
         </section>
         <section className="card">
-          <h2>Change password</h2>
-          <form onSubmit={change}>
-            <div className="field"><label htmlFor="cur">Current password</label><input id="cur" type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} required /></div>
-            <div className="field"><label htmlFor="nxt">New password</label><input id="nxt" type="password" autoComplete="new-password" minLength={8} value={next} onChange={(e) => setNext(e.target.value)} required /></div>
-            {msg && <div className={`alert ${msg.ok ? 'ok' : 'error'}`} role="status">{msg.text}</div>}
-            <button className="btn">Change password</button>
-          </form>
+          <h2>{t('slots.account')}</h2>
+          <p className="muted">{t('slots.emailLine', { email: user.email ?? '-' })} {user.emailVerified ? t('slots.verified') : t('slots.notVerified')}</p>
+          <NameForm />
+          <ChangePassword />
         </section>
       </div>
-      {cancelling && <CancelDialog span={cancelling} onClose={() => setCancelling(null)} />}
+      {managing && <ManageDialog span={managing} onClose={() => setManaging(null)} />}
     </div>
   );
 }

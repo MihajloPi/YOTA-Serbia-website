@@ -1,61 +1,91 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, useNow } from '../lib/state';
+import { useI18n } from '../i18n';
 import { mergeSpans, layoutLanes, type Span } from '../lib/spans';
 import { chipStyle } from '../lib/bands';
-import { SLOT_MS, addDays, dayStart, fmtDate, fmtTime, isoDay, fromIsoDay, toIsoUtc } from '../lib/time';
+import { useTerm } from '../lib/terms';
+import { eventBounds } from '../lib/eventWindow';
+import { SLOT_MS, addDays, fmtDate, fmtSpan, fmtTime, isoDay, fromIsoDay, toIsoUtc, dayStart } from '../lib/time';
 
-const ROW = 24;
-
-function useColumns(): number {
-  const q = '(min-width: 900px)';
-  const [wide, setWide] = useState(() => window.matchMedia(q).matches);
+function useMedia(q: string): boolean {
+  const [m, setM] = useState(() => window.matchMedia(q).matches);
   useEffect(() => {
-    const m = window.matchMedia(q);
-    const f = () => setWide(m.matches);
-    m.addEventListener('change', f);
-    return () => m.removeEventListener('change', f);
-  }, []);
-  return wide ? 7 : 1;
+    const mm = window.matchMedia(q);
+    const f = () => setM(mm.matches);
+    mm.addEventListener('change', f);
+    return () => mm.removeEventListener('change', f);
+  }, [q]);
+  return m;
+}
+/** Number of day columns: wide cells keep band + mode legible, so fewer days on narrower screens. */
+function useColumns(): number {
+  const w1 = useMedia('(min-width: 1280px)');
+  const w2 = useMedia('(min-width: 900px)');
+  const w3 = useMedia('(min-width: 600px)');
+  return w1 ? 4 : w2 ? 3 : w3 ? 2 : 1;
 }
 
-export function Timeline({ station, onBook, onCancel }: {
+const GUTTER = 54;
+/** Narrowest a side-by-side booking may get; crowded days become wider and the grid scrolls sideways. */
+const LANE_MIN = 72;
+/** A mouse/pen press becomes a drag-select only after moving this far (px). */
+const DRAG_THRESHOLD = 6;
+
+export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
   station: string;
+  initialDay?: string;
   onBook: (startMs: number, endMs: number) => void;
-  onCancel: (s: Span) => void;
+  onManage: (s: Span) => void;
+  onDetails: (s: Span) => void;
 }) {
   const { config, bookings, tz, user } = useApp();
+  const { t } = useI18n();
+  const term = useTerm();
   const now = useNow(30000);
   const days = useColumns();
+  const coarse = useMedia('(pointer: coarse)');
+  const narrow = useMedia('(max-width: 599px)');
+  const ROW = coarse || narrow ? 48 : 36;
   const startMs = Date.parse(config!.startUtc);
   let endMs = Date.parse(config!.endUtc);
   if (endMs % 60000 === 59000) endMs += 1000;
   const isAdmin = user?.role === 'admin';
 
-  const [focus, setFocus] = useState(() => Math.min(Math.max(Date.now(), startMs), endMs - 1));
-  const first = dayStart(focus, tz);
-  const minFirst = dayStart(startMs, tz);
-  const maxFirst = dayStart(endMs - 1, tz);
+  // The viewed date is a calendar date (not an instant), so switching UTC/Local keeps the same date.
+  const minDay = isoDay(startMs, tz);
+  const maxDay = isoDay(endMs - 1, tz);
+  const clampDay = (d: string) => (d < minDay ? minDay : d > maxDay ? maxDay : d);
+  const todayDay = () => isoDay(Math.min(Math.max(Date.now(), startMs), endMs - 1), tz);
+  const [viewDay, setViewDay] = useState(() => initialDay ?? todayDay());
+  const day = clampDay(viewDay);
+  const first = fromIsoDay(day, tz);
+
   const [anchor, setAnchor] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [drag, setDrag] = useState<number | null>(null);
+  const dragRef = useRef<number | null>(null);
+  const setDragS = (v: number | null) => { dragRef.current = v; setDrag(v); };
+  const [kbSlot, setKbSlot] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const jump = useRef<HTMLInputElement>(null);
+  const suppressClick = useRef(false);
+  const press = useRef<{ slot: number; x: number; y: number } | null>(null);
+  const rowRef = useRef(ROW);
+  rowRef.current = ROW;
 
-  // reset selection when switching station
-  useEffect(() => { setAnchor(null); setHover(null); setMsg(null); }, [station]);
+  const clearSelection = () => { setAnchor(null); setHover(null); setDragS(null); setMsg(null); press.current = null; };
+  useEffect(clearSelection, [station]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setAnchor(null); setMsg(null); } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') clearSelection(); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
-  // scroll to current time on mount / station change
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const t = Math.min(Math.max(Date.now(), startMs), endMs);
-    const rows = ((t - dayStart(t, tz)) / SLOT_MS) - 3;
-    el.scrollTop = Math.max(0, rows * ROW);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [station]);
+  // keep the date field in step with the view, without ever overwriting what is being typed
+  useEffect(() => {
+    if (jump.current && document.activeElement !== jump.current) jump.current.value = day;
+  }, [day]);
 
   const columns = useMemo(() => {
     const cols: number[] = [];
@@ -65,100 +95,298 @@ export function Timeline({ station, onBook, onCancel }: {
   }, [first, days, tz]);
 
   const spans = useMemo(() => mergeSpans(bookings.filter((b) => b.station === station)), [bookings, station]);
+  const busyOther = useMemo(
+    () => (user ? mergeSpans(bookings.filter((b) => b.callsign === user.callsign && b.station !== station)) : []),
+    [bookings, station, user],
+  );
+
+  // Scroll the grid (never the page): to now when today is visible, else to the first booking of the day (or 07:00).
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const t0 = Date.now();
+    let target: number;
+    const todayCol = columns.find((c) => t0 >= c && t0 < addDays(c, 1, tz));
+    if (todayCol !== undefined) target = (t0 - todayCol) / SLOT_MS - 2;
+    else {
+      const c = columns[0];
+      const firstBooking = spans.find((s) => s.endMs > c && s.startMs < addDays(c, 1, tz));
+      target = firstBooking ? (Math.max(firstBooking.startMs, c) - c) / SLOT_MS - 2 : 14;
+    }
+    el.scrollTop = Math.max(0, target * ROW);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [station, first, ROW, days]);
 
   function go(n: number) {
-    const next = addDays(first, n, tz);
-    setFocus(Math.min(Math.max(next, minFirst), maxFirst));
+    setViewDay(clampDay(isoDay(addDays(first, n, tz), tz)));
   }
-  function slotDisabled(s: number) {
-    return s < startMs || s + SLOT_MS > endMs || (!isAdmin && s + SLOT_MS <= now);
-  }
-  function pick(s: number) {
+  const slotDisabled = useCallback(
+    (s: number) => s < startMs || s + SLOT_MS > endMs || (!isAdmin && s + SLOT_MS <= now),
+    [startMs, endMs, isAdmin, now],
+  );
+  const explain = () => setMsg(t('cal.closedSlot', eventBounds(config!)));
+
+  /** Validate a lo..hi (inclusive slot starts) range and open the booking dialog. */
+  function finish(a0: number, b0: number) {
+    const a = Math.min(a0, b0), b = Math.max(a0, b0) + SLOT_MS;
+    setAnchor(null); setDragS(null); setHover(null);
+    if (!isAdmin && (b - a) / SLOT_MS > 96) { setMsg(t('cal.tooLong')); return; }
+    if (slotDisabled(a) || slotDisabled(b - SLOT_MS)) { setMsg(t('cal.unbookable')); return; }
     setMsg(null);
-    if (anchor === null) { setAnchor(s); return; }
-    const a = Math.min(anchor, s), b = Math.max(anchor, s) + SLOT_MS;
-    if ((b - a) / SLOT_MS > 96) { setMsg('That range is longer than 48 hours. Pick a shorter one.'); setAnchor(null); return; }
-    // all slots in the range must be bookable (not outside window)
-    if (slotDisabled(a) || slotDisabled(b - SLOT_MS)) { setMsg('That range includes times that cannot be booked.'); setAnchor(null); return; }
-    setAnchor(null); setHover(null);
     onBook(a, b);
   }
-  const selLo = anchor !== null ? Math.min(anchor, hover ?? anchor) : null;
-  const selHi = anchor !== null ? Math.max(anchor, hover ?? anchor) : null;
+  function tap(s: number) {
+    setMsg(null);
+    if (slotDisabled(s)) { explain(); return; }
+    if (anchor === null) { setAnchor(s); setHover(s); setKbSlot(s); return; }
+    finish(anchor, s);
+  }
 
-  const lastDay = columns[columns.length - 1];
-  const title = days === 1 ? fmtDate(first, tz) : `${fmtDate(first, tz)} - ${fmtDate(lastDay, tz)}`;
+  /** The slot under a screen point, by geometry (booking blocks may cover the slot buttons). */
+  const slotAt = (x: number, y: number): number | null => {
+    for (const col of body.current?.querySelectorAll<HTMLElement>('.tl-col') ?? []) {
+      const r = col.getBoundingClientRect();
+      if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) continue;
+      const i = Math.min(Math.floor((y - r.top) / rowRef.current), Number(col.dataset.count) - 1);
+      return Number(col.dataset.start) + i * SLOT_MS;
+    }
+    return null;
+  };
+  // window/touch listeners are subscribed once and read the latest closures from here
+  const live = useRef({ finish, tap, slotDisabled });
+  live.current = { finish, tap, slotDisabled };
+  const suppress = (ms: number) => { suppressClick.current = true; window.setTimeout(() => (suppressClick.current = false), ms); };
+
+  // ---- mouse / pen drag-select (plain click still does two-tap) ----
+  useEffect(() => {
+    const move = (e: PointerEvent) => {
+      const p = press.current;
+      if (!p || e.pointerType === 'touch') return;
+      if (dragRef.current === null) {
+        if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < DRAG_THRESHOLD) return;
+        setDragS(p.slot); setMsg(null);
+      }
+      const s = slotAt(e.clientX, e.clientY);
+      if (s !== null) setHover(s);
+    };
+    const up = (e: PointerEvent) => {
+      const p = press.current;
+      if (!p || e.pointerType === 'touch') return;
+      press.current = null;
+      const dragging = dragRef.current !== null;
+      const s = slotAt(e.clientX, e.clientY);
+      if (dragging) {
+        if (s !== null && s !== p.slot) { suppress(50); live.current.finish(p.slot, s); }
+        else setDragS(null); // back where it started: the click handler treats it as a tap
+      } else if (s !== null && s !== p.slot && (e.target as HTMLElement).closest('.tl-col')) {
+        // a click right on a slot edge that moved a pixel or two: the browser fires no click, so honour the press
+        live.current.tap(p.slot);
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- touch long-press drag-select: subscribed once so a re-render can never drop an active drag ----
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    let timer: number | undefined;
+    let active: number | null = null;
+    let start = { x: 0, y: 0 };
+    const cancel = () => { window.clearTimeout(timer); timer = undefined; };
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1 || (e.target as HTMLElement).closest('.tl-manage')) return;
+      const tch = e.touches[0];
+      start = { x: tch.clientX, y: tch.clientY };
+      const s = slotAt(tch.clientX, tch.clientY);
+      cancel();
+      if (s === null || live.current.slotDisabled(s)) return;
+      timer = window.setTimeout(() => { active = s; setDragS(s); setHover(s); setMsg(null); navigator.vibrate?.(15); }, 380);
+    };
+    const onMove = (e: TouchEvent) => {
+      const tch = e.touches[0];
+      if (active === null) {
+        if (Math.hypot(tch.clientX - start.x, tch.clientY - start.y) > 8) cancel();
+        return;
+      }
+      e.preventDefault(); // the user is dragging a selection, not scrolling
+      const s = slotAt(tch.clientX, tch.clientY);
+      if (s !== null) setHover(s);
+    };
+    const onEnd = (e: TouchEvent) => {
+      cancel();
+      if (active === null) return;
+      const from = active; active = null;
+      suppress(400);
+      const tch = e.changedTouches[0];
+      const s = slotAt(tch.clientX, tch.clientY);
+      if (s !== null && s !== from) live.current.finish(from, s); else { setDragS(null); setAnchor(from); setHover(from); }
+    };
+    const onCancel = () => { cancel(); active = null; setDragS(null); };
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchmove', onMove, { passive: false });
+    el.addEventListener('touchend', onEnd);
+    el.addEventListener('touchcancel', onCancel);
+    return () => {
+      cancel();
+      el.removeEventListener('touchstart', onStart); el.removeEventListener('touchmove', onMove);
+      el.removeEventListener('touchend', onEnd); el.removeEventListener('touchcancel', onCancel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- keyboard: one tab stop, arrow keys move between slots ----
+  const lastCol = columns[columns.length - 1];
+  const gridEnd = addDays(lastCol, 1, tz);
+  const defaultSlot = useMemo(() => {
+    const nowSlot = Math.floor(now / SLOT_MS) * SLOT_MS;
+    if (nowSlot >= first && nowSlot < gridEnd && !slotDisabled(nowSlot)) return nowSlot;
+    for (let s = first; s < gridEnd; s += SLOT_MS) if (!slotDisabled(s)) return s;
+    return first;
+  }, [now, first, gridEnd, slotDisabled]);
+  const tabSlot = kbSlot !== null && kbSlot >= first && kbSlot < gridEnd ? kbSlot : defaultSlot;
+
+  /** Focus a slot and bring it into view by scrolling only the grid container. */
+  function focusSlot(s: number) {
+    const box = scroller.current;
+    const el = box?.querySelector<HTMLElement>(`[data-slot="${s}"]`);
+    if (!box || !el) return;
+    el.focus({ preventScroll: true });
+    const b = box.getBoundingClientRect(), r = el.getBoundingClientRect(), head = 44;
+    if (r.top < b.top + head) box.scrollTop -= b.top + head - r.top;
+    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
+  }
+  function onSlotKey(e: React.KeyboardEvent, s: number) {
+    const dayStep = (n: number) => addDays(dayStart(s, tz), n, tz) + (s - dayStart(s, tz));
+    const map: Record<string, number> = {
+      ArrowDown: s + SLOT_MS, ArrowUp: s - SLOT_MS, ArrowRight: dayStep(1), ArrowLeft: dayStep(-1),
+      PageDown: s + 2 * SLOT_MS * 6, PageUp: s - 2 * SLOT_MS * 6,
+      Home: dayStart(s, tz), End: addDays(dayStart(s, tz), 1, tz) - SLOT_MS,
+    };
+    const next = map[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    if (next < first || next >= gridEnd || next < startMs || next >= endMs) return;
+    setKbSlot(next); setHover(next);
+    requestAnimationFrame(() => focusSlot(next));
+  }
+
+  const selFrom = drag ?? anchor;
+  const selLo = selFrom !== null ? Math.min(selFrom, hover ?? selFrom) : null;
+  const selHi = selFrom !== null ? Math.max(selFrom, hover ?? selFrom) : null;
+  const title = days === 1 ? fmtDate(first, tz) : `${fmtDate(first, tz)} - ${fmtDate(lastCol, tz)}`;
   const hours = Array.from({ length: 24 }, (_, h) => h);
+  const tzLabel = tz === 'UTC' ? 'UTC' : t('tz.local').toLowerCase();
+
+  const perColumn = columns.map((c) => {
+    const cEnd = addDays(c, 1, tz);
+    const clip = <T extends Span>(list: T[]) => list.filter((s) => s.endMs > c && s.startMs < cEnd)
+      .map((s) => ({ ...s, startMs: Math.max(s.startMs, c), endMs: Math.min(s.endMs, cEnd), orig: s }));
+    const laid = layoutLanes(clip(spans));
+    return { c, cEnd, laid, busy: clip(busyOther), width: LANE_MIN * Math.max(1, ...laid.map((l) => l.lanes)) };
+  });
+  const template = `${GUTTER}px ${perColumn.map((p) => `minmax(${p.width}px, 1fr)`).join(' ')}`;
+  const minWidth = GUTTER + perColumn.reduce((n, p) => n + p.width, 0);
 
   return (
-    <section aria-label={`Calendar for ${station}`}>
+    <section aria-label={t('cal.sectionFor', { station })} id="calendar-grid">
       <div className="cal-toolbar">
-        <button className="btn small" onClick={() => go(-days)} disabled={first <= minFirst} aria-label="Previous">&larr; Prev</button>
-        <button className="btn small" onClick={() => setFocus(Math.min(Math.max(Date.now(), startMs), endMs - 1))}>Today</button>
-        <button className="btn small" onClick={() => go(days)} disabled={lastDay >= maxFirst} aria-label="Next">Next &rarr;</button>
+        <button className="btn small" onClick={() => go(-days)} disabled={day <= minDay}>{'←'} {t('cal.prev')}</button>
+        <button className="btn small" onClick={() => setViewDay(todayDay())}>{t('cal.today')}</button>
+        <button className="btn small" onClick={() => go(days)} disabled={isoDay(lastCol, tz) >= maxDay}>{t('cal.next')} {'→'}</button>
         <strong aria-live="polite">{title}</strong>
         <span className="grow" />
-        <label className="sr-only" htmlFor="jump">Jump to date</label>
-        <input id="jump" type="date" style={{ width: 'auto', minHeight: 36 }} value={isoDay(first, tz)}
-          min={isoDay(startMs, 'UTC')} max={isoDay(endMs - 1, 'UTC')}
-          onChange={(e) => e.target.value && setFocus(fromIsoDay(e.target.value, tz) + 12 * 3600 * 1000)} />
+        <label className="sr-only" htmlFor="jump">{t('cal.jump')}</label>
+        <input id="jump" ref={jump} type="date" className="date-input" defaultValue={day} min={minDay} max={maxDay}
+          onChange={(e) => { const v = e.target.value; if (/^20\d\d-\d\d-\d\d$/.test(v)) setViewDay(clampDay(v)); }}
+          onBlur={(e) => { e.target.value = day; }} />
       </div>
-      <p className="help" role="status">
-        {anchor === null
-          ? <>Tap a time to <b>start</b> a booking, then tap the <b>end</b> slot. Outlined blocks are yours; tap one to cancel.</>
-          : <>Start set. Tap the last 30-minute slot you want, or press Esc to cancel.</>}
-        {msg && <span className="alert error" style={{ display: 'block' }} role="alert">{msg}</span>}
-      </p>
-      <div className="tl" style={{ ['--row' as string]: `${ROW}px`, ['--days' as string]: days }}>
-        <div className="tl-scroll" ref={scroller}>
-          <div className="tl-head">
-            <div />
-            {columns.map((c) => <div key={c} className={now >= c && now < addDays(c, 1, tz) ? 'today' : ''}>{fmtDate(c, tz)}</div>)}
+      <details className="help-details"><summary>{t('cal.helpTitle')}</summary><p>{t('cal.help')}</p></details>
+      {/* fixed height: nothing here may ever move the grid between a press and its release (or between two taps) */}
+      <div className="cal-status" role="status">
+        {selFrom !== null && (
+          <>
+            <span>
+              {coarse ? t('cal.helpAnchorTouch') : t('cal.helpAnchor')}{' '}
+              <b>{fmtSpan(selLo!, selHi! + SLOT_MS, tz, tzLabel)}</b>
+            </span>
+            <button type="button" className="btn small" onClick={clearSelection}>{t('cal.clearSel')}</button>
+          </>
+        )}
+        {msg && <span className="status-msg" role="alert">{msg}</span>}
+        {selFrom === null && !msg && <span>{t('cal.helpShort')}</span>}
+      </div>
+      <div className={`tl${selFrom !== null ? ' selecting' : ''}`} style={{ ['--row' as string]: `${ROW}px` }}>
+        <div className="tl-scroll" ref={scroller} tabIndex={-1}>
+          <div className="tl-head" style={{ gridTemplateColumns: template, minWidth }}>
+            <div className="tl-corner">{tzLabel}</div>
+            {perColumn.map(({ c, cEnd }) => <div key={c} className={now >= c && now < cEnd ? 'today' : ''}>{fmtDate(c, tz)}</div>)}
           </div>
-          <div className="tl-body">
+          <div className="tl-body" ref={body} style={{ gridTemplateColumns: template, minWidth }}
+            onContextMenu={(e) => { if (coarse) e.preventDefault(); }}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'touch' || e.button !== 0 || (e.target as HTMLElement).closest('.tl-manage')) return;
+              const s = slotAt(e.clientX, e.clientY);
+              if (s !== null && !slotDisabled(s)) { press.current = { slot: s, x: e.clientX, y: e.clientY }; setKbSlot(s); }
+            }}>
             <div className="tl-gutter" aria-hidden="true">
-              {hours.map((h) => <span key={h} style={{ top: h * 2 * ROW + 1 }}>{fmtTime(first + h * 2 * SLOT_MS, tz)}</span>)}
+              {hours.map((h) => <span key={h} style={{ top: h * 2 * ROW }}>{fmtTime(first + h * 2 * SLOT_MS, tz)}</span>)}
             </div>
-            {columns.map((c) => {
-              const cEnd = addDays(c, 1, tz);
-              const clipped = spans
-                .filter((s) => s.endMs > c && s.startMs < cEnd)
-                .map((s) => ({ ...s, startMs: Math.max(s.startMs, c), endMs: Math.min(s.endMs, cEnd), orig: s }));
-              const laid = layoutLanes(clipped);
+            {perColumn.map(({ c, cEnd, laid, busy }) => {
+              const count = Math.round((cEnd - c) / SLOT_MS);
               return (
-                <div className="tl-col" key={c} role="group" aria-label={fmtDate(c, tz)}>
-                  {Array.from({ length: 48 }, (_, i) => {
+                <div className="tl-col" key={c} role="group" aria-label={fmtDate(c, tz)} data-start={c} data-count={count}>
+                  {Array.from({ length: count }, (_, i) => {
                     const s = c + i * SLOT_MS;
                     const dis = slotDisabled(s);
                     const inSel = selLo !== null && selHi !== null && s >= selLo && s <= selHi;
                     return (
-                      <button key={i} type="button"
-                        className={`tl-slot${i % 2 === 0 ? ' hour' : ''}${inSel ? ' sel' : ''}${anchor === s ? ' anchor' : ''}`}
+                      <button key={s} type="button" data-slot={s}
+                        className={`tl-slot${i % 2 === 0 ? ' hour' : ''}${inSel ? ' sel' : ''}${anchor === s ? ' anchor' : ''}${dis ? ' off' : ''}`}
                         style={{ top: i * ROW }}
-                        disabled={dis}
-                        aria-label={`${anchor === null ? 'Start booking at' : 'End booking at'} ${fmtDate(s, tz)} ${fmtTime(s, tz)} ${tz === 'UTC' ? 'UTC' : 'local'}, ${toIsoUtc(s)}`}
-                        onClick={() => pick(s)}
-                        onMouseEnter={() => setHover(s)}
-                        onFocus={() => setHover(s)} />
+                        aria-disabled={dis || undefined}
+                        tabIndex={s === tabSlot ? 0 : -1}
+                        aria-label={`${anchor === null ? t('cal.startAt') : t('cal.endAt')} ${fmtDate(s, tz)} ${fmtTime(s, tz)} ${tzLabel}, ${toIsoUtc(s)}`}
+                        onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } tap(s); }}
+                        onPointerEnter={() => setHover(s)}
+                        onFocus={() => setHover(s)}
+                        onKeyDown={(e) => onSlotKey(e, s)} />
                     );
                   })}
+                  {busy.map((l) => (
+                    <div key={`busy-${l.key}${c}`} className="tl-busy" aria-hidden="true"
+                      style={{ top: ((l.startMs - c) / SLOT_MS) * ROW, height: ((l.endMs - l.startMs) / SLOT_MS) * ROW }}>
+                      <span>{t('cal.busyOn', { station: l.station })}</span>
+                    </div>
+                  ))}
                   {laid.map((l) => {
                     const own = !!user && l.callsign === user.callsign;
+                    const rows = (l.endMs - l.startMs) / SLOT_MS;
                     const style = {
-                      ...chipStyle(l.band),
+                      ...chipStyle(l.band, l.mode),
                       top: ((l.startMs - c) / SLOT_MS) * ROW + 1,
-                      height: ((l.endMs - l.startMs) / SLOT_MS) * ROW - 2,
+                      height: rows * ROW - 2,
                       left: `calc(${(l.lane / l.lanes) * 100}% + 1px)`,
                       width: `calc(${100 / l.lanes}% - 2px)`,
                     };
-                    const label = `${l.callsign} ${l.band} ${l.mode}, ${fmtTime(l.orig.startMs, tz)} to ${fmtTime(l.orig.endMs, tz)}${own ? ', yours, activate to cancel' : ''}`;
-                    return own ? (
-                      <button key={l.key + c} type="button" className="tl-block own" style={style} aria-label={label} onClick={() => onCancel(l.orig)}>
-                        {l.callsign}<small>{l.band} {l.mode}</small>
-                      </button>
-                    ) : (
-                      <div key={l.key + c} className="tl-block" style={style} role="img" aria-label={label}>
-                        {l.callsign}<small>{l.band} {l.mode}</small>
+                    const label = `${l.callsign} ${term(l.band)} ${term(l.mode)}, ${fmtSpan(l.orig.startMs, l.orig.endMs, tz, tzLabel)}${own ? `, ${t('cal.yours')}` : ''}${l.note ? `, ${t('note.label')}: ${l.note}` : ''}`;
+                    return (
+                      <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}`} style={style} role="group" aria-label={label}>
+                        <button type="button" className="tl-hit" aria-label={t('cal.detailsFor', { label })} title={label}
+                          onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onDetails(l.orig); }} />
+                        <div className="tl-label">
+                          <b className="bm"><span>{term(l.band)}</span> <span>{term(l.mode)}</span></b>
+                          <span className="cs">{l.note && <span className="tl-note-mark" aria-hidden="true">{'✎ '}</span>}{l.callsign}</span>
+                          {l.note && rows > 2 && <span className="nt">{l.note}</span>}
+                        </div>
+                        {own && (
+                          <button type="button" className="tl-manage" aria-label={`${t('cal.manage')}: ${label}`} title={t('cal.manage')} onClick={() => onManage(l.orig)}>
+                            <span aria-hidden="true">{'⚙'}</span>
+                          </button>
+                        )}
                       </div>
                     );
                   })}

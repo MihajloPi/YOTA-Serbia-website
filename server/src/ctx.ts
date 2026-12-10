@@ -2,7 +2,10 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { DB } from './db';
 import type { EventConfig } from './config';
 import type { LiveHub } from './live';
+import type { Mailer } from './mail';
+import type { Limiter, Limits } from './limiter';
 import { hashToken } from './auth';
+import { asLang, type Lang } from './format';
 
 export interface Ctx {
   db: DB;
@@ -10,14 +13,38 @@ export interface Ctx {
   now: () => number;
   secret: string;
   secureCookie: boolean;
-  adminCallsign: string | null;
+  publicUrl: string;
+  /** Where admin codes/reset links go (env ADMIN_EMAIL). null = admin account cannot be set up. Never sent to clients. */
+  adminEmail: string | null;
+  galleryDir: string;
+  logDir: string;
   hub: LiveHub;
+  mailer: Mailer;
+  limits: Limits;
+  limiters: {
+    authIp: Limiter;
+    loginIpCallsign: Limiter;
+    loginCallsign: Limiter;
+    mailIp: Limiter;
+    mailAddress: Limiter;
+    writeIp: Limiter;
+    pwChange: Limiter;
+    logUpload: Limiter;
+  };
 }
 
 export interface SessionUser {
   id: number;
   callsign: string;
   role: 'user' | 'admin';
+  email: string | null;
+  emailVerified: boolean;
+  lang: Lang;
+  /** Booking paused after three missed log deadlines. */
+  banned: boolean;
+  /** Private: only ever sent to the user themself and to the admin. */
+  firstName: string;
+  lastName: string;
 }
 
 export const COOKIE = 'yota_sid';
@@ -27,11 +54,14 @@ export function currentUser(ctx: Ctx, req: FastifyRequest): SessionUser | null {
   if (!token) return null;
   const row = ctx.db
     .prepare(
-      `SELECT u.id, u.callsign, u.role FROM sessions s JOIN users u ON u.id = s.user_id
+      `SELECT u.id, u.callsign, u.role, u.email, u.email_verified AS ev, u.lang, u.banned, u.first_name AS firstName, u.last_name AS lastName FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? AND s.expires_at > ?`,
     )
-    .get(hashToken(token, ctx.secret), ctx.now()) as SessionUser | undefined;
-  return row ?? null;
+    .get(hashToken(token, ctx.secret), ctx.now()) as
+    | { id: number; callsign: string; role: 'user' | 'admin'; email: string | null; ev: number; lang: string; banned: number; firstName: string; lastName: string }
+    | undefined;
+  if (!row) return null;
+  return { id: row.id, callsign: row.callsign, role: row.role, email: row.email, emailVerified: row.ev === 1, lang: asLang(row.lang), banned: row.banned === 1, firstName: row.firstName, lastName: row.lastName };
 }
 
 export function requireUser(ctx: Ctx, req: FastifyRequest, reply: FastifyReply): SessionUser | null {
@@ -43,12 +73,24 @@ export function requireUser(ctx: Ctx, req: FastifyRequest, reply: FastifyReply):
   return u;
 }
 
+/** Logged in AND email verified (required to book). */
+export function requireVerified(ctx: Ctx, req: FastifyRequest, reply: FastifyReply): SessionUser | null {
+  const u = requireUser(ctx, req, reply);
+  if (!u) return null;
+  if (!u.emailVerified) {
+    reply.code(403).send({ error: 'email_unverified', message: 'Add and verify your email address before booking.' });
+    return null;
+  }
+  return u;
+}
+
 export function requireAdmin(ctx: Ctx, req: FastifyRequest, reply: FastifyReply): SessionUser | null {
   const u = requireUser(ctx, req, reply);
   if (!u) return null;
-  if (u.role !== 'admin') {
+  if (u.role !== 'admin' || u.callsign !== 'admin') {
     reply.code(403).send({ error: 'forbidden', message: 'Admin only.' });
     return null;
   }
   return u;
 }
+

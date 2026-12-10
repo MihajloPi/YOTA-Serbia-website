@@ -3,6 +3,7 @@ dist
 web/dist
 data
 .env
+.env.*
 .git
 .claude
 e2e

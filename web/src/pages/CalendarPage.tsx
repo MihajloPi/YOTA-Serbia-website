@@ -1,44 +1,113 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../lib/state';
+import { useI18n } from '../i18n';
 import { Timeline } from '../components/Timeline';
-import { BookingDialog, CancelDialog } from '../components/BookingDialog';
+import { BookingDialog, ManageDialog } from '../components/BookingDialog';
+import { BlockDetails } from '../components/BlockDetails';
+import { AdminBookingDialog, type AdminDraft } from '../components/AdminBookingDialog';
 import { BandChip } from '../components/BandChip';
+import { FeedLinks } from '../components/FeedLinks';
+import { modePattern } from '../lib/bands';
+import { useTerm } from '../lib/terms';
+import { clearSelection, readSelection, saveSelection } from '../lib/signin';
+import { SLOT_MS, isoDay } from '../lib/time';
 import type { Span } from '../lib/spans';
 
+interface Pending { s: number; e: number; station: string; avoid?: { band: string; mode: string } }
+
 export function CalendarPage() {
-  const { config, user, tzMode, localTz } = useApp();
+  const { config, user, tz, tzMode, localTz } = useApp();
+  const { t } = useI18n();
+  const term = useTerm();
   const [params, setParams] = useSearchParams();
   const nav = useNavigate();
-  const station = config && config.callsigns.includes(params.get('station') ?? '') ? params.get('station')! : config?.callsigns[0] ?? '';
-  const [booking, setBooking] = useState<{ s: number; e: number } | null>(null);
-  const [cancelling, setCancelling] = useState<Span | null>(null);
-  useEffect(() => { document.title = `${station} calendar - YOTA Serbia`; }, [station]);
+  const [restored] = useState(readSelection);
+  const wanted = params.get('station') ?? restored?.station ?? localStorage.getItem('lastStation') ?? '';
+  const station = config && config.callsigns.includes(wanted) ? wanted : config?.callsigns[0] ?? '';
+  const [booking, setBooking] = useState<Pending | null>(null);
+  const [managing, setManaging] = useState<Span | null>(null);
+  const [details, setDetails] = useState<Span | null>(null);
+  const [admin, setAdmin] = useState<AdminDraft | null>(null);
+  const isAdmin = user?.role === 'admin';
+  useEffect(() => { document.title = t('cal.docTitle', { station }); }, [station, t]);
+  // a selection made before logging in comes back as soon as the account can book
+  useEffect(() => {
+    if (!restored || !user?.emailVerified) return;
+    clearSelection();
+    if (user.role !== 'admin') setBooking({ s: restored.startMs, e: restored.endMs, station: restored.station });
+  }, [restored, user]);
   if (!config) return null;
+
+  function book(s: number, e: number, avoid?: Pending['avoid']) {
+    if (isAdmin) { setAdmin({ station, startMs: s, endMs: e }); return; }
+    if (!user || !user.emailVerified) { saveSelection({ station, startMs: s, endMs: e }); nav(user ? '/verify-email' : '/login'); return; }
+    setBooking({ s, e, station, avoid });
+  }
+  /** "Book this time on another band/mode": the part of that booking which is still bookable. */
+  function bookOther(span: Span) {
+    const from = Math.max(span.startMs, Math.floor(Date.now() / SLOT_MS) * SLOT_MS);
+    setDetails(null);
+    book(from, Math.min(span.endMs, from + 96 * SLOT_MS), { band: span.band, mode: span.mode });
+  }
+
   return (
     <div className="container">
-      <h1 style={{ fontSize: 'clamp(1.6rem,4vw,2.4rem)' }}>Calendar</h1>
+      <a className="skip-inline" href="#after-calendar">{t('cal.skip')}</a>
+      <h1 style={{ fontSize: 'clamp(1.6rem,4vw,2.4rem)' }}>{t('cal.title')}</h1>
       <div className="cal-toolbar">
-        <div className="tabs" role="tablist" aria-label="Callsign">
+        <div className="tabs" role="tablist" aria-label={t('book.callsign')}>
           {config.callsigns.map((c) => (
-            <button key={c} role="tab" aria-selected={c === station} onClick={() => setParams({ station: c })}>{c}</button>
+            <button key={c} role="tab" aria-selected={c === station} onClick={() => { localStorage.setItem('lastStation', c); setParams({ station: c }); }}>{c}</button>
           ))}
         </div>
-        <span className="muted">Showing {tzMode === 'utc' ? 'UTC' : `local time (${localTz})`}. Bookings are saved in UTC.</span>
-        <span className="grow" />
-        <a className="btn small" href={`/api/calendar/${station}.ics`}>.ics feed</a>
+        <span className="muted">{tzMode === 'utc' ? t('cal.showingUtc') : t('cal.showingLocal', { zone: localTz })}</span>
       </div>
-      {!user && <div className="alert ok">You can browse without an account. <a href="/login">Log in</a> to book.</div>}
+      <p className="muted">{t(station === config.callsigns[0] ? 'cal.descFirst' : 'cal.descOther', { station })}</p>
+      <details className="help-details">
+        <summary>{t('utc.title')}</summary>
+        <p>{t('utc.guide')}</p>
+      </details>
+      <details className="subscribe">
+        <summary className="btn small">{t('feed.subscribe', { station })}</summary>
+        <p className="muted">{t('feed.help')}</p>
+        <FeedLinks station={station} />
+      </details>
+      {!user && <div className="alert ok">{t('cal.anon')} <Link to="/login">{t('auth.login')}</Link></div>}
+      {user && !user.emailVerified && <div className="alert error" role="alert">{t('verify.bookingBlocked')} <Link to="/verify-email">{t('verify.go')}</Link></div>}
+      {isAdmin && <div className="alert ok">{t('cal.adminHint')}</div>}
       <Timeline
         station={station}
-        onBook={(s, e) => (user ? setBooking({ s, e }) : nav('/login'))}
-        onCancel={setCancelling}
+        initialDay={restored ? isoDay(restored.startMs, tz) : undefined}
+        onBook={(s, e) => book(s, e)}
+        onManage={setManaging}
+        onDetails={setDetails}
       />
-      <div className="legend" aria-label="Band colors">
-        {config.bands.map((b) => <BandChip key={b} band={b} />)}
+      <div id="after-calendar" tabIndex={-1} className="legend-wrap">
+        <h2 className="legend-title">{t('cal.legendBands')}</h2>
+        <div className="legend" aria-label={t('cal.legendBands')}>
+          {config.bands.map((b) => <BandChip key={b} band={b} />)}
+        </div>
+        <h2 className="legend-title">{t('cal.legendModes')}</h2>
+        <div className="legend" aria-label={t('cal.legendModes')}>
+          {config.modes.map((m) => (
+            <span key={m} className="mode-chip"><span className="mode-swatch" style={{ ['--mode-pat' as string]: modePattern(m) }} aria-hidden="true" />{term(m)}</span>
+          ))}
+        </div>
+        <p className="muted">{t('cal.legendNote')}</p>
       </div>
-      {booking && <BookingDialog station={station} startMs={booking.s} endMs={booking.e} onClose={() => setBooking(null)} />}
-      {cancelling && <CancelDialog span={cancelling} onClose={() => setCancelling(null)} />}
+      {details && (
+        <BlockDetails
+          span={details}
+          onClose={() => setDetails(null)}
+          onBookOther={!isAdmin && details.endMs > Date.now() ? () => bookOther(details) : undefined}
+          onManage={user?.callsign === details.callsign && details.endMs > Date.now() ? () => { setManaging(details); setDetails(null); } : undefined}
+          onEdit={isAdmin ? () => { setAdmin({ span: details, station: details.station, startMs: details.startMs, endMs: details.endMs }); setDetails(null); } : undefined}
+        />
+      )}
+      {booking && <BookingDialog station={booking.station} startMs={booking.s} endMs={booking.e} avoid={booking.avoid} onClose={() => setBooking(null)} />}
+      {managing && <ManageDialog span={managing} onClose={() => setManaging(null)} />}
+      {admin && <AdminBookingDialog draft={admin} onClose={() => setAdmin(null)} />}
     </div>
   );
 }

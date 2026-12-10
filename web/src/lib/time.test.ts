@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, dayStart, fmtTime, fmtUtcRange, fromIsoDay, isoDay, zoneFor } from './time';
+import { addDays, dayStart, fmtTime, fmtUtcRange, fromIsoDay, isoDay, setLocale, zoneFor } from './time';
+
+setLocale('en-GB');
 
 const t = Date.parse('2026-12-10T10:00:00Z');
 
@@ -26,6 +28,18 @@ describe('time helpers', () => {
     expect(fromIsoDay('2026-12-10', 'Europe/Belgrade')).toBe(d);
   });
   it('range string is explicit UTC', () => {
-    expect(fmtUtcRange(t, t + 3600000)).toBe('Thu 10 Dec 10:00 - 11:00 UTC');
+    expect(fmtUtcRange(t, t + 3600000)).toBe('Thu 10 Dec 10:00-11:00 UTC');
+  });
+  it('last block of the month names the next day', () => {
+    const s = Date.parse('2026-12-31T23:30:00Z');
+    expect(fmtUtcRange(s, s + 1800000)).toBe('Thu 31 Dec 23:30-00:00 UTC (Fri 1 Jan)');
+  });
+  it('multi-day range names both days', () => {
+    expect(fmtUtcRange(Date.parse('2026-12-10T22:00:00Z'), Date.parse('2026-12-11T02:00:00Z'))).toBe('Thu 10 Dec 22:00 - Fri 11 Dec 02:00 UTC');
+  });
+  it('weekday names follow the UI locale', () => {
+    setLocale('sr-Latn');
+    expect(fmtUtcRange(t, t + 3600000)).toMatch(/^čet 10\. dec 10:00-11:00 UTC$/);
+    setLocale('en-GB');
   });
 });

@@ -1,4 +1,6 @@
 import { chipStyle } from '../lib/bands';
+import { useTerm } from '../lib/terms';
 export function BandChip({ band, mode }: { band: string; mode?: string }) {
-  return <span className="band-chip" style={chipStyle(band)}>{band}{mode ? ` ${mode}` : ''}</span>;
+  const term = useTerm();
+  return <span className="band-chip" style={chipStyle(band, mode)}>{term(band)}{mode ? ` ${term(mode)}` : ''}</span>;
 }
