@@ -2,10 +2,24 @@
   "year": 2026,
   "callsigns": ["YT26YOTA", "YU26YOTA"],
   "allowedPrefixes": ["YT", "YU"],
-  "bands": ["160m", "80m", "60m", "40m", "30m", "20m", "17m", "15m", "12m", "10m", "6m", "2m", "70cm", "Satellite"],
+  "bands": [
+    { "name": "160m", "mhz": "1.8" },
+    { "name": "80m", "mhz": "3.5" },
+    { "name": "60m", "mhz": "5.3" },
+    { "name": "40m", "mhz": "7" },
+    { "name": "30m", "mhz": "10.1" },
+    { "name": "20m", "mhz": "14" },
+    { "name": "17m", "mhz": "18.1" },
+    { "name": "15m", "mhz": "21" },
+    { "name": "12m", "mhz": "24.9" },
+    { "name": "10m", "mhz": "28" },
+    { "name": "6m", "mhz": "50" },
+    { "name": "2m", "mhz": "144" },
+    { "name": "70cm", "mhz": "430" },
+    { "name": "Satellite" }
+  ],
   "modes": ["SSB", "CW", "FT8", "FT4", "RTTY", "FM", "DMR", "Other"],
   "startUtc": "2026-12-01T00:00:00Z",
   "endUtc": "2026-12-31T23:59:59Z",
   "cancelLockHours": 12
 }
-

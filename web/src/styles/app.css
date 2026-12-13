@@ -293,3 +293,12 @@ th { color: var(--color-text-muted); font-size: 0.8rem; text-transform: uppercas
 
 .clock-zone { color: var(--color-text-muted); font-size: 0.8em; }
 .pill.warn { background: var(--color-warn-bg, var(--color-surface)); border-color: var(--color-warn, var(--color-accent)); color: var(--color-text); }
+
+/* band and mode pickers: taken options are grey, struck-through-looking and say so in words */
+.band-swatch { width: 20px; height: 20px; border-radius: 5px; flex: none; background: var(--chip, var(--band-other)); border: 1px solid var(--color-block-border); }
+.mode-pick .pick-hint { font: 700 0.72rem var(--font-body); text-transform: uppercase; letter-spacing: 0.03em; color: var(--color-text-muted); }
+.mode-pick.off { cursor: not-allowed; border-style: dashed; color: var(--color-text-muted); }
+.mode-pick.off.taken { opacity: 0.6; filter: grayscale(1); background: var(--color-bg-elevated, var(--color-surface)); }
+.mode-pick.off.mine { border-color: var(--color-accent, currentColor); }
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.hint.bad { color: var(--color-danger, var(--color-text)); font-weight: 700; }

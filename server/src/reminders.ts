@@ -211,6 +211,15 @@ function ban(ctx: Ctx, u: UserRow) {
   }
 }
 
+/** Bands and modes booked inside a session (config order), for the log mails. Empty when the bookings are gone. */
+export function sessionTags(ctx: Ctx, userId: number, station: string, startMs: number, endMs: number): { bands: string[]; modes: string[] } {
+  const rows = ctx.db
+    .prepare('SELECT DISTINCT band, mode FROM bookings WHERE event_year = ? AND user_id = ? AND station_callsign = ? AND slot_start_utc >= ? AND slot_start_utc < ?')
+    .all(ctx.cfg.year, userId, station, new Date(startMs).toISOString().replace('.000Z', 'Z'), new Date(endMs).toISOString().replace('.000Z', 'Z')) as { band: string; mode: string }[];
+  const order = (list: string[], all: string[]) => [...new Set(list)].sort((a, b) => (all.indexOf(a) + 1 || 999) - (all.indexOf(b) + 1 || 999));
+  return { bands: order(rows.map((r) => r.band), ctx.cfg.bands), modes: order(rows.map((r) => r.mode), ctx.cfg.modes) };
+}
+
 export const START_NOTICE_MS = HOUR;
 
 /**
@@ -266,7 +275,7 @@ async function sendStartReminders(ctx: Ctx) {
     if (!u || !u.email || (!u.email_verified && !u.legacy)) continue;
     const mail = startReminderEmail(
       u.email,
-      { operator: u.callsign, firstName: u.first_name, station: s.station, startMs: s.start, endMs: s.end, bands: [...s.bands], modes: [...s.modes] },
+      { operator: u.callsign, firstName: u.first_name, station: s.station, startMs: s.start, endMs: s.end, bands: [...s.bands], modes: [...s.modes], mhz: ctx.cfg.bandMhz },
       url(ctx, '/my-slots'),
       asLang(u.lang),
       ctx.publicUrl,
@@ -302,14 +311,17 @@ export async function runReminders(ctx: Ctx): Promise<void> {
       if (!u || !u.email || (!u.email_verified && !u.legacy)) continue; // cannot be reminded, so never struck
       const now = ctx.now();
       const due = REMIND_AT_H.filter((h) => now - s.end_ms >= h * HOUR).length;
-      const session = { operator: u.callsign, firstName: u.first_name, station: s.station_callsign, startMs: s.start_ms, endMs: s.end_ms };
+      const session = {
+        operator: u.callsign, firstName: u.first_name, station: s.station_callsign, startMs: s.start_ms, endMs: s.end_ms,
+        ...sessionTags(ctx, u.id, s.station_callsign, s.start_ms, s.end_ms), mhz: ctx.cfg.bandMhz,
+      };
       if (due > s.stage) {
         // only the latest due reminder; a late final one comes with a grace period
         const late = due === 3 && now > s.end_ms + REMIND_AT_H[2] * HOUR + LATE_MS;
         const deadlineMs = late ? now + GRACE_MS : s.end_ms + DEADLINE_MS;
         const mail = logReminderEmail(
           u.email,
-          { ...session, stage: due, deadlineMs, hoursLeft: Math.max(1, Math.round((deadlineMs - now) / HOUR)) },
+          { ...session, stage: due, deadlineMs, hoursLeft: Math.max(1, Math.round((deadlineMs - now) / HOUR)), strikes: strikeCount(ctx, u.id) },
           url(ctx, '/send-log'),
           asLang(u.lang),
           ctx.publicUrl,

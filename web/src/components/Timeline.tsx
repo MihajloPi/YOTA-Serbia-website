@@ -3,7 +3,7 @@ import { useApp, useNow } from '../lib/state';
 import { useI18n } from '../i18n';
 import { mergeSpans, layoutLanes, type Span } from '../lib/spans';
 import { bandColor, stripeStyle } from '../lib/bands';
-import { useTerm } from '../lib/terms';
+import { useBandLabel, useTerm } from '../lib/terms';
 import { useZoneLabel } from '../lib/zone';
 import { utcOffsetLabel, sameLocalDay } from '../lib/time';
 import { eventBounds } from '../lib/eventWindow';
@@ -44,6 +44,7 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
   const { config, bookings, tz, user } = useApp();
   const { t } = useI18n();
   const term = useTerm();
+  const bandLabel = useBandLabel();
   const now = useNow(30000);
   const days = useColumns();
   const coarse = useMedia('(pointer: coarse)');
@@ -110,9 +111,9 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
     return cols;
   }, [first, days, tz]);
 
-  const spans = useMemo(() => mergeSpans(bookings.filter((b) => b.station === station), config!.modes), [bookings, station, config]);
+  const spans = useMemo(() => mergeSpans(bookings.filter((b) => b.station === station), config!.modes, config!.bands), [bookings, station, config]);
   const busyOther = useMemo(
-    () => (user ? mergeSpans(bookings.filter((b) => b.callsign === user.callsign && b.station !== station), config!.modes) : []),
+    () => (user ? mergeSpans(bookings.filter((b) => b.callsign === user.callsign && b.station !== station), config!.modes, config!.bands) : []),
     [bookings, station, user, config],
   );
 
@@ -400,16 +401,16 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
                       left: `calc(${(l.lane / l.lanes) * 100}% + 1px)`,
                       width: `calc(${100 / l.lanes}% - 2px)`,
                     };
-                    const label = `${l.callsign} ${term(l.band)} ${l.modes.map(term).join(' + ')}, ${fmtSpan(l.orig.startMs, l.orig.endMs, tz, zone.full)}${own ? `, ${t('cal.yours')}` : ''}${l.note ? `, ${t('note.label')}: ${l.note}` : ''}`;
+                    const label = `${l.callsign} ${l.bands.map((b) => bandLabel(b)).join(' + ')} ${l.modes.map(term).join(' + ')}, ${fmtSpan(l.orig.startMs, l.orig.endMs, tz, zone.full)}${own ? `, ${t('cal.yours')}` : ''}${l.note ? `, ${t('note.label')}: ${l.note}` : ''}`;
                     return (
-                      <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}${l.modes.length > 1 ? ' multi' : ''}`} style={style} role="group" aria-label={label}>
+                      <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}${l.modes.length > 1 || l.bands.length > 1 ? ' multi' : ''}`} style={style} role="group" aria-label={label}>
                         <div className="tl-stripes" aria-hidden="true">
-                          {l.modes.map((m) => <i key={m} style={stripeStyle(l.band, m)} />)}
+                          {l.bands.flatMap((b) => l.modes.map((m) => <i key={`${b}-${m}`} style={stripeStyle(b, m)} />))}
                         </div>
                         <button type="button" className="tl-hit" aria-label={t('cal.detailsFor', { label })} title={label}
                           onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onDetails(l.orig); }} />
                         <div className="tl-label">
-                          <b className="bm"><span>{term(l.band)}</span> {l.modes.length > 3
+                          <b className="bm"><span>{l.bands.length > 2 ? t('bands.count', { n: l.bands.length }) : l.bands.map(term).join('+')}</span> {l.modes.length > 3
                             ? <span className="bmode">{t('cal.modesCount', { n: l.modes.length })}</span>
                             : l.modes.map((m, i) => <span key={m} className="bmode">{i > 0 && <span className="msep" aria-hidden="true">{' · '}</span>}{term(m)}</span>)}</b>
                           <span className="cs">{l.note && <span className="tl-note-mark" aria-hidden="true">{'✎ '}</span>}{l.callsign}</span>

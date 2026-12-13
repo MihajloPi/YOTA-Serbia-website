@@ -6,17 +6,24 @@ import { api } from '../lib/api';
 import { useApp, useNow } from '../lib/state';
 import { useI18n } from '../i18n';
 import { useErrorText } from '../lib/errors';
-import { useTerm } from '../lib/terms';
+import { useBandLabel, useTerm } from '../lib/terms';
 import { cancelLocked, fmtDate, fmtDateTime, fmtLocalRange, fmtTime, fmtUtcRange, isoDay, toIsoUtc, SLOT_MS } from '../lib/time';
 import type { Span } from '../lib/spans';
 import { useZoneLabel } from '../lib/zone';
-import { ModePicker } from './ModePicker';
+import { ModePicker, type PickState } from './ModePicker';
+import { BandPicker } from './BandPicker';
 import { readPrefs, savePrefs } from '../lib/prefs';
 import { nowMs } from '../lib/clock';
 
 const pick = (key: string, valid: string[], fallback: string) => {
   const v = (key === 'lastBand' ? readPrefs().band : undefined) ?? localStorage.getItem(key);
   return v && valid.includes(v) ? v : fallback;
+};
+/** The bands used last time (settings cookie, else the old single lastBand). */
+const pickBands = (valid: string[]): string[] => {
+  const raw = readPrefs().bands;
+  const ok = raw ? valid.filter((b) => raw.includes(b)) : [];
+  return ok.length ? ok : [pick('lastBand', valid, valid[0])];
 };
 /** The modes used last time (new key lastModes; the old single lastMode is still understood). */
 const pickModes = (valid: string[]): string[] => {
@@ -26,41 +33,78 @@ const pickModes = (valid: string[]): string[] => {
   } catch { /* fall through */ }
   return [pick('lastMode', valid, valid[0])];
 };
+const MAX_COMBOS = 12;
 
-export function BookingDialog({ station, startMs, endMs, avoid, onClose }: {
+export function BookingDialog({ station, startMs, endMs, onClose }: {
   station: string; startMs: number; endMs: number;
-  /** a band/mode already taken at this time: start with a different combination */
+  /** kept for callers: the dialog greys out whatever is taken, so no hint is needed */
   avoid?: { band: string; modes: string[] };
   onClose: () => void;
 }) {
-  const { config, addBookings, localTz, toast, user } = useApp();
+  const { config, addBookings, localTz, toast, user, bookings } = useApp();
   const needsName = !!user && user.role !== 'admin' && (!user.firstName || !user.lastName);
   const { t, tp } = useI18n();
   const errText = useErrorText();
-  const term = useTerm();
+  const bandLabel = useBandLabel();
   const [st, setSt] = useState(station);
-  const [band, setBand] = useState(() => pick('lastBand', config!.bands, config!.bands[0]));
-  const [modes, setModes] = useState<string[]>(() => {
-    const m = pickModes(config!.modes);
-    const b = pick('lastBand', config!.bands, config!.bands[0]);
-    if (!avoid || avoid.band !== b || !m.some((x) => avoid.modes.includes(x))) return m;
-    const free = config!.modes.filter((x) => !avoid.modes.includes(x));
-    return free.length ? [free[0]] : m;
+  // what is booked on this station during the chosen time: by others (grey, "taken") and by you (marked "yours").
+  // Live: the bookings list is kept current over the WebSocket.
+  const { taken, mine } = useMemo(() => {
+    const taken = new Set<string>();
+    const mine = new Set<string>();
+    for (const b of bookings) {
+      if (b.station !== st) continue;
+      const s = Date.parse(b.start);
+      if (s >= endMs || s + SLOT_MS <= startMs) continue;
+      (user && b.callsign === user.callsign ? mine : taken).add(`${b.band}|${b.mode}`);
+    }
+    return { taken, mine };
+  }, [bookings, st, startMs, endMs, user]);
+  const blockedBy = (b: string, m: string): PickState => (taken.has(`${b}|${m}`) ? 'taken' : mine.has(`${b}|${m}`) ? 'mine' : null);
+  const [init] = useState(() => {
+    // start from the last choice when it is free, else the first free band + mode
+    const wantB = pickBands(config!.bands);
+    const wantM = pickModes(config!.modes);
+    if (wantB.every((b) => wantM.every((m) => !blockedBy(b, m)))) return { bands: wantB, modes: wantM };
+    for (const b of [...wantB, ...config!.bands]) for (const m of [...wantM, ...config!.modes]) if (!blockedBy(b, m)) return { bands: [b], modes: [m] };
+    return { bands: wantB, modes: wantM };
   });
+  const [bands, setBands] = useState<string[]>(init.bands);
+  const [modes, setModes] = useState<string[]>(init.modes);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const blocks = (endMs - startMs) / SLOT_MS;
   const crosses = isoDay(startMs, 'UTC') !== isoDay(endMs - 1, 'UTC');
 
+  // a band is grey when every mode is taken on it; with modes already chosen, one that clashes is grey too (and the other way round)
+  const bandState = (b: string): PickState => {
+    if (config!.modes.every((m) => taken.has(`${b}|${m}`))) return 'taken';
+    if (config!.modes.every((m) => blockedBy(b, m))) return 'mine';
+    return null;
+  };
+  const modeState = (m: string): PickState => {
+    if (config!.bands.every((b) => taken.has(`${b}|${m}`))) return 'taken';
+    if (config!.bands.every((b) => blockedBy(b, m))) return 'mine';
+    if (bands.some((b) => taken.has(`${b}|${m}`))) return 'taken';
+    if (bands.some((b) => mine.has(`${b}|${m}`))) return 'mine';
+    return null;
+  };
+  const combos = bands.length * modes.length;
+  // something chosen earlier became unavailable (another operator was faster): say so instead of failing at the server
+  const clashes = bands.flatMap((b) => modes.filter((m) => blockedBy(b, m)).map((m) => `${bandLabel(b, true)} ${m}`));
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy) return;
+    if (bands.length === 0) { setErr(t('book.pickBand')); return; }
     if (modes.length === 0) { setErr(t('book.pickMode')); return; }
+    if (combos > MAX_COMBOS) { setErr(t('err.too_many_combinations')); return; }
+    if (clashes.length) { setErr(t('book.clash', { list: clashes.join(', ') })); return; }
     setBusy(true); setErr(null);
     try {
-      const r = await api.book({ station: st, band, modes, start: toIsoUtc(startMs), end: toIsoUtc(endMs) });
-      localStorage.setItem('lastBand', band); localStorage.setItem('lastModes', JSON.stringify(modes)); localStorage.setItem('lastStation', st);
-      savePrefs({ band, modes, station: st });
+      const r = await api.book({ station: st, bands, modes, start: toIsoUtc(startMs), end: toIsoUtc(endMs) });
+      localStorage.setItem('lastBand', bands[0]); localStorage.setItem('lastModes', JSON.stringify(modes)); localStorage.setItem('lastStation', st);
+      savePrefs({ band: bands[0], bands, modes, station: st });
       addBookings(r.bookings);
       toast(t('toast.booked'));
       onClose();
@@ -92,21 +136,16 @@ export function BookingDialog({ station, startMs, endMs, avoid, onClose }: {
             {config!.callsigns.map((c) => <option key={c}>{c}</option>)}
           </select>
         </div>
-        <div className="grid two">
-          <div className="field">
-            <label htmlFor="bk-band">{t('book.band')}</label>
-            <select id="bk-band" value={band} onChange={(e) => setBand(e.target.value)}>
-              {config!.bands.map((b) => <option key={b} value={b}>{term(b)}</option>)}
-            </select>
-          </div>
-        </div>
-        <ModePicker value={modes} onChange={setModes} />
+        <BandPicker value={bands} onChange={setBands} state={bandState} />
+        <ModePicker value={modes} onChange={setModes} state={modeState} />
+        {combos > 1 && <p className={`hint${combos > MAX_COMBOS ? ' bad' : ''}`} role="status">{t('book.combos', { bands: bands.length, modes: modes.length, n: combos, max: MAX_COMBOS })}</p>}
+        {clashes.length > 0 && <div className="alert error" role="alert">{t('book.clash', { list: clashes.join(', ') })}</div>}
         <p className="hint">{t('book.rule', { station: st })}</p>
         {user?.banned && <div className="alert error" role="alert">{t('err.banned')}</div>}
         {needsName && <div className="alert error" role="alert">{t('err.name_required')} <Link to="/my-slots">{t('name.go')}</Link></div>}
         <ModalActions error={err}>
           <button type="button" className="btn" onClick={onClose}>{t('common.giveUp')}</button>
-          <button className="btn primary" disabled={busy || user?.banned || needsName}>{busy ? t('book.booking') : t('book.confirm')}</button>
+          <button className="btn primary" disabled={busy || user?.banned || needsName || clashes.length > 0 || combos > MAX_COMBOS}>{busy ? t('book.booking') : t('book.confirm')}</button>
         </ModalActions>
       </form>
     </Modal>
@@ -125,18 +164,19 @@ export function ManageDialog({ span, onClose }: { span: Span; onClose: () => voi
   const isAdmin = user?.role === 'admin';
   // one row per 30-minute SLOT: a slot booked in several modes is one row, and cancelling it removes every mode
   const blocks = useMemo(() => {
-    const bySlot = new Map<number, { key: number; ids: number[]; modes: string[]; s: number; e: number }>();
+    const bySlot = new Map<number, { key: number; ids: number[]; bands: string[]; modes: string[]; s: number; e: number }>();
     for (const b of bookings) {
       if (!span.ids.includes(b.id)) continue;
       const s = Date.parse(b.start);
-      const g = bySlot.get(s) ?? { key: s, ids: [], modes: [], s, e: Date.parse(b.end) };
+      const g = bySlot.get(s) ?? { key: s, ids: [], bands: [], modes: [], s, e: Date.parse(b.end) };
       g.ids.push(b.id);
+      if (!g.bands.includes(b.band)) g.bands.push(b.band);
       if (!g.modes.includes(b.mode)) g.modes.push(b.mode);
       bySlot.set(s, g);
     }
     const order = config!.modes;
     return [...bySlot.values()].sort((a, b) => a.s - b.s).filter((b) => isAdmin || b.e > now)
-      .map((b) => ({ ...b, modes: b.modes.sort((x, y) => order.indexOf(x) - order.indexOf(y)) }));
+      .map((b) => ({ ...b, modes: b.modes.sort((x, y) => order.indexOf(x) - order.indexOf(y)), bands: b.bands.sort((x, y) => config!.bands.indexOf(x) - config!.bands.indexOf(y)) }));
   }, [bookings, span.ids, isAdmin, now, config]);
   const hours = config!.cancelLockHours;
   const locked = (b: { s: number }) => !isAdmin && cancelLocked(b.s, now, hours);
@@ -157,7 +197,7 @@ export function ManageDialog({ span, onClose }: { span: Span; onClose: () => voi
   return (
     <Modal title={t('manage.title')} onClose={onClose}>
       <div className="summary">
-        <div><b className="mono">{span.station}</b> <BandChip band={span.band} modes={span.modes} /> {span.callsign}</div>
+        <div><b className="mono">{span.station}</b> <BandChip bands={span.bands} modes={span.modes} expand /> {span.callsign}</div>
         <div className="utc">{fmtUtcRange(span.startMs, span.endMs)}</div>
         {tzMode === 'local' && <div className="muted">{t('book.local', { range: fmtLocalRange(span.startMs, span.endMs, localTz) })}</div>}
         {span.note && <div className="note-text">{t('note.label')}: {span.note}</div>}
@@ -183,7 +223,7 @@ export function ManageDialog({ span, onClose }: { span: Span; onClose: () => voi
                   {isoDay(b.s, tz) !== spanDay
                     ? <span className="muted block-zone">{fmtDate(b.s, tz)}</span>
                     : isoDay(b.e, tz) !== spanDay && <span className="muted block-zone">({fmtDate(b.e, tz)})</span>}
-                  <span className="block-modes mono">{b.modes.map(term).join(' + ')}</span>
+                  <span className="block-modes mono">{b.bands.map(term).join('+')} {b.modes.map(term).join(' + ')}</span>
                   {locked(b) && <span className="pill lock-pill">{t('lock.tag')}</span>}
                 </label>
               </li>

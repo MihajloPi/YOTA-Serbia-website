@@ -247,7 +247,7 @@ describe('email language and the auto-generated note', () => {
       const all = {
         verificationEmail: emails.verificationEmail('a@b.rs', 'YU1AAA', '123456', lang, site),
         resetEmail: emails.resetEmail('a@b.rs', 'YU1AAA', `${SITE}/reset-password?token=x`, lang, site),
-        bookingEmail: emails.bookingEmail('a@b.rs', { callsign: 'YU1AAA', station: 'YT26YOTA', band: '20m', modes: ['SSB', 'CW'], startMs: START, endMs: START + H, lockHours: 12 }, `${SITE}/my-slots`, lang, site),
+        bookingEmail: emails.bookingEmail('a@b.rs', { callsign: 'YU1AAA', station: 'YT26YOTA', bands: ['20m'], modes: ['SSB', 'CW'], startMs: START, endMs: START + H, lockHours: 12 }, `${SITE}/my-slots`, lang, site),
         logNotificationEmail: emails.logNotificationEmail('a@b.rs', { ...s, note: '', filename: 'a.adi', qsos: 1, size: 3, content: Buffer.from('abc') }, `${SITE}/admin`, lang, site),
         logReminderEmail: emails.logReminderEmail('a@b.rs', { ...s, stage: 3, deadlineMs: START + 49 * H, hoursLeft: 1 }, `${SITE}/send-log`, lang, site),
         strikeEmail: emails.strikeEmail('a@b.rs', { ...s, strikes: 1 }, `${SITE}/send-log`, lang, site),

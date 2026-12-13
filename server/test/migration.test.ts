@@ -181,9 +181,9 @@ describe('migration v5 -> latest on a copy of real-looking data', () => {
     const more = await a.inject({ method: 'POST', url: '/api/bookings', headers: aaa, payload: { ...base, modes: ['CW', 'FT8'] } });
     expect(more.statusCode, more.body).toBe(201);
     expect(more.json().bookings).toHaveLength(4); // 2 blocks x 2 modes
-    // ... the same mode again, another band or another station at that time is still refused
+    // ... the same mode again or the other station at that time is still refused; another band on the same station is fine now
     expect((await a.inject({ method: 'POST', url: '/api/bookings', headers: aaa, payload: { ...base, mode: 'SSB' } })).json().error).toBe('conflict_slot');
-    expect((await a.inject({ method: 'POST', url: '/api/bookings', headers: aaa, payload: { ...base, band: '40m', mode: 'FT8' } })).json().error).toBe('conflict_self');
+    expect((await a.inject({ method: 'POST', url: '/api/bookings', headers: aaa, payload: { ...base, band: '40m', mode: 'FT8' } })).statusCode).toBe(201);
     expect((await a.inject({ method: 'POST', url: '/api/bookings', headers: aaa, payload: { ...base, station: 'YU26YOTA', mode: 'FT8' } })).json().error).toBe('conflict_self');
     // the banned user cannot book; the legacy user (no verified email) still logs in with the password alone
     const bbb = await a.inject({ method: 'POST', url: '/api/auth/login', payload: { callsign: 'YU1BBB', password: PW } });

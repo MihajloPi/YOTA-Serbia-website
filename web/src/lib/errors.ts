@@ -6,7 +6,7 @@ import { eventBounds } from './eventWindow';
 import type { Key } from '../i18n/en';
 import { useTerm } from './terms';
 
-interface Clash { kind: 'slot' | 'self'; callsign: string; station: string; band: string; mode: string; modes?: string[]; rangeStart: string; rangeEnd: string }
+interface Clash { kind: 'slot' | 'self'; callsign: string; station: string; band: string; bands?: string[]; mode: string; modes?: string[]; rangeStart: string; rangeEnd: string }
 
 /** Turns any thrown error into a localized message using the server's stable error `code`; falls back to the English message. */
 /** "40 s" or "5 min": long waits are given in minutes. */
@@ -30,7 +30,7 @@ export function useErrorText(): (e: unknown) => string {
       return clashes
         .map((c) => {
           const key: Key = c.kind === 'slot' ? 'err.conflict_slot' : e.code === 'conflict_self' ? 'err.conflict_self' : 'err.conflict_operator';
-          return t(key, { station: c.station, band: term(c.band), mode: (c.modes?.length ? c.modes : [c.mode]).map(term).join('+'), callsign: c.callsign, range: rangeText(c.rangeStart, c.rangeEnd) });
+          return t(key, { station: c.station, band: (c.bands?.length ? c.bands : [c.band]).map(term).join('+'), mode: (c.modes?.length ? c.modes : [c.mode]).map(term).join('+'), callsign: c.callsign, range: rangeText(c.rangeStart, c.rangeEnd) });
         })
         .concat(e.code === 'conflict_slot' ? [t('err.conflict_hint')] : [])
         .join('\n');

@@ -1,10 +1,10 @@
 export interface EventConfig {
-  year: number; callsigns: string[]; allowedPrefixes: string[]; bands: string[]; modes: string[]; startUtc: string; endUtc: string; cancelLockHours: number; now: string;
+  year: number; callsigns: string[]; allowedPrefixes: string[]; bands: string[]; /** frequency text per band, e.g. {"20m": "14"} */ bandMhz?: Record<string, string>; modes: string[]; startUtc: string; endUtc: string; cancelLockHours: number; now: string;
 }
 export interface Booking { id: number; station: string; callsign: string; band: string; mode: string; start: string; end: string; note: string }
 export interface GalleryImage { id: number; url: string; thumbUrl: string; width: number; height: number; sender: string; date: string; note: string }
 export interface Caption { sender: string; date: string; note: string }
-export interface BookingInput { userId: number; station: string; band: string; modes: string[]; start: string; end: string; note: string }
+export interface BookingInput { userId: number; station: string; bands: string[]; modes: string[]; start: string; end: string; note: string }
 export interface LogStatus { banned: boolean; strikes: number; limit: number; pending: { station: string; start: string; end: string; deadline: string }[] }
 export type LangCode = 'sr-Latn' | 'hu' | 'en';
 export interface LogEntry { firstName?: string; lastName?: string; id: number; callsign: string; station: string; note: string; filename: string; size: number; qsos: number; forwarded: boolean; createdAt: string }
@@ -62,7 +62,7 @@ export const api = {
   signOutEverywhere: () => call<{ ok: true }>('POST', '/api/me/sign-out-everywhere'),
   changePassword: (current: string, next: string) => call('POST', '/api/me/password', { current, next }),
   bookings: () => call<{ bookings: Booking[] }>('GET', '/api/bookings'),
-  book: (p: { station: string; band: string; modes: string[]; start: string; end: string }) =>
+  book: (p: { station: string; bands: string[]; modes: string[]; start: string; end: string }) =>
     call<{ bookings: Booking[] }>('POST', '/api/bookings', p),
   cancel: (ids: number[]) => call<{ ids: number[] }>('POST', '/api/bookings/cancel', { ids }),
   adminUsers: () => call<{ users: AdminUser[] }>('GET', '/api/admin/users'),

@@ -11,7 +11,7 @@ Young operators register with their **Serbian callsign** (prefixes `YT` / `YU`, 
 - **Administrator**: the reserved account `admin` edits, creates and deletes any booking, adds public notes to booked times, moderates users, the gallery and the logs.
 - Forgot password: an emailed single-use link (30 minutes) sets a new password and signs out all sessions.
 - Bookings are allowed only from **1 December 00:00 UTC to 31 December 23:59 UTC**.
-- Operators may overlap in time freely on different callsigns, bands or modes. A booking is rejected only if the same callsign, band **and** mode are already taken in that block. One operator may hold several modes on the same callsign and band at once (one booking with several modes), but cannot hold two overlapping bookings on different bands or callsigns.
+- Operators may overlap in time freely on different callsigns, bands or modes. A booking is rejected only if the same callsign, band **and** mode are already taken in that block. One operator may hold several bands and modes on the same callsign at once (one booking with several bands and modes, at most 12 combinations), but cannot be on both callsigns at the same time. The booking dialog greys out combinations other operators already hold. Bands in `config/event.json` may carry their frequency (`{"name":"20m","mhz":"14"}`).
 - All visual theming lives in `web/src/theme/`, so the look can be changed without touching the database or logic.
 - Callsigns, year, bands, modes and dates live in `config/event.json`, so they are changed every year without code edits.
 

@@ -6,7 +6,7 @@
  */
 export const PREFS_COOKIE = 'yota_prefs';
 export const PREFS_MAX_BYTES = 500;
-export interface Prefs { lang?: 'sr-Latn' | 'hu' | 'en'; theme?: 'light' | 'dark' | 'system'; tz?: 'utc' | 'local'; station?: string; band?: string; modes?: string[] }
+export interface Prefs { lang?: 'sr-Latn' | 'hu' | 'en'; theme?: 'light' | 'dark' | 'system'; tz?: 'utc' | 'local'; station?: string; band?: string; bands?: string[]; modes?: string[] }
 
 const NAME = /^[A-Za-z0-9]{1,12}$/;
 const STATION = /^[A-Z0-9]{3,12}$/;
@@ -21,6 +21,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
   if (o.tz === 'utc' || o.tz === 'local') out.tz = o.tz;
   if (typeof o.station === 'string' && STATION.test(o.station)) out.station = o.station;
   if (typeof o.band === 'string' && NAME.test(o.band)) out.band = o.band;
+  if (Array.isArray(o.bands) && o.bands.length <= 6 && o.bands.every((b) => typeof b === 'string' && NAME.test(b))) out.bands = o.bands as string[];
   if (Array.isArray(o.modes) && o.modes.length <= 8 && o.modes.every((m) => typeof m === 'string' && NAME.test(m))) out.modes = o.modes as string[];
   return out;
 }

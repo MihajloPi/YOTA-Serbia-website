@@ -1,3 +1,4 @@
+import { pickBands, pickModesIn } from './pick';
 import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
 
 const PW = 'correct-horse-9';
@@ -45,11 +46,7 @@ async function loginWithCode(page: Page, callsign: string, password = PW, to = e
 }
 /** Tick exactly these modes in the booking dialog. */
 async function pickModes(dlg: ReturnType<Page['getByRole']>, want: string[]) {
-  for (const cb of await dlg.getByRole('checkbox').all()) {
-    const name = ((await cb.evaluate((el) => el.closest('label')?.textContent ?? '')) as string).trim();
-    const should = want.includes(name);
-    if ((await cb.isChecked()) !== should) await cb.setChecked(should);
-  }
+  await pickModesIn(dlg as never, want);
 }
 async function signup(browser: Browser, callsign: string, opts: { timezoneId?: string; viewport?: { width: number; height: number } } = {}) {
   const ctx = await browser.newContext(opts);
@@ -83,9 +80,10 @@ async function bookRange(page: Page, from: string, to: string, band = '20m', mod
   }
   const dlg = page.getByRole('dialog');
   await expect(dlg).toBeVisible();
-  await dlg.getByLabel('Band').selectOption(band);
+  await pickBands(dlg as never, [band]);
   await pickModes(dlg, Array.isArray(mode) ? mode : [mode]);
-  await dlg.getByRole('button', { name: 'Confirm booking' }).click();
+  const confirm = dlg.getByRole('button', { name: 'Confirm booking' });
+  if (await confirm.isEnabled()) await confirm.click(); // disabled when the choice clashes with a taken combination
 }
 
 test('landing page lists both callsigns and the festive radio art', async ({ page }) => {
@@ -111,11 +109,13 @@ test('booking appears live in a second browser, conflicts are rejected, cancel i
 
   // same band+mode conflicts: readable UTC range, no raw ISO, and NO email for the failed booking
   const bBefore = await mailCount(b.page.request, emailOf('YU1BBB'), 'booking');
+  // the dialog greys the taken combination (disabled, "taken"); the server also refuses it with the holder's full range
   await bookRange(b.page, '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z');
-  const alert = b.page.getByRole('dialog').getByRole('alert');
-  await expect(alert).toContainText('already booked by YU1AAA');
-  await expect(alert).toContainText('Sun 20 Dec 10:00-11:00 UTC') // the holder's full range;
-  await expect(alert).not.toContainText('2026-12-20T');
+  await expect(b.page.getByRole('dialog').getByRole('alert')).toContainText('20m SSB');
+  await expect(b.page.getByRole('dialog').getByRole('button', { name: 'Confirm booking' })).toBeDisabled();
+  const refused = await b.page.request.post('/api/bookings', { data: { station: 'YT26YOTA', band: '20m', mode: 'SSB', start: '2026-12-20T10:00:00Z', end: '2026-12-20T10:30:00Z' } });
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).conflicts[0]).toMatchObject({ callsign: 'YU1AAA', bands: ['20m'] });
   expect(await mailCount(b.page.request, emailOf('YU1BBB'), 'booking')).toBe(bBefore);
   await b.page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
@@ -151,7 +151,7 @@ test('drag-select with the mouse and partial cancel (trim the first block)', asy
   const dlg = u.page.getByRole('dialog');
   await expect(dlg).toContainText('Tue 22 Dec 14:00-15:30 UTC');
   await expect(dlg).toContainText('3 blocks of 30 minutes');
-  await dlg.getByLabel('Band').selectOption('40m');
+  await pickBands(dlg as never, ['40m']);
   await pickModes(dlg, ['FT8']);
   await dlg.getByRole('button', { name: 'Confirm booking' }).click();
   await expect(u.page.locator('.tl-block.own')).toHaveCount(1);
@@ -160,7 +160,7 @@ test('drag-select with the mouse and partial cancel (trim the first block)', asy
   await u.page.locator('#jump').fill('2026-12-22');
   await slot(u.page, '2026-12-22T18:00:00Z').click();
   await slot(u.page, '2026-12-22T18:00:00Z').click();
-  await expect(u.page.getByRole('dialog').getByLabel('Band', { exact: true })).toHaveValue('40m');
+  await expect(u.page.getByRole('dialog').locator('fieldset.band-picker').getByRole('checkbox', { name: /^40m/ })).toBeChecked();
   await expect(u.page.getByRole('dialog').getByRole('checkbox', { name: 'FT8' })).toBeChecked();
   await expect(u.page.getByRole('dialog').getByRole('checkbox', { name: 'SSB' })).not.toBeChecked();
   await u.page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -381,7 +381,7 @@ test('a block starting within 12 hours warns before booking and is locked afterw
   await slot(u.page, iso).click();
   const dlg = u.page.getByRole('dialog');
   await expect(dlg).toContainText('less than 12 hours');
-  await dlg.getByLabel('Band').selectOption('2m');
+  await pickBands(dlg as never, ['2m']);
   await pickModes(dlg, ['FM']);
   await dlg.getByRole('button', { name: 'Confirm booking' }).click();
   await expect(u.page.locator('.tl-block.own')).toHaveCount(1);

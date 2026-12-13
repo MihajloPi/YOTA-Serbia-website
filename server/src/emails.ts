@@ -1,5 +1,5 @@
 import type { MailMessage } from './mail';
-import { fmtDeadline, fmtRangeSerbia, fmtRangeUtc, type Lang } from './format';
+import { fmtBand, fmtDeadline, fmtRangeSerbia, fmtRangeUtc, fmtSerbianClock, type Lang } from './format';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const p = (s: string) => `<p>${esc(s).replace(/\n/g, '<br>')}</p>`;
@@ -39,6 +39,36 @@ const GREET: Record<Lang, (r: Recipient) => string> = {
 
 /** "Mode" in the singular or plural, depending on how many modes the booking holds. */
 const MODE_LABEL: Record<Lang, [string, string]> = { 'sr-Latn': ['Mod', 'Modovi'], hu: ['Üzemmód', 'Üzemmódok'], en: ['Mode', 'Modes'] };
+
+/** "Band" in the singular or plural. */
+const BAND_LABEL: Record<Lang, [string, string]> = { 'sr-Latn': ['Opseg', 'Opsezi'], hu: ['Sáv', 'Sávok'], en: ['Band', 'Bands'] };
+
+/** The one sentence that says WHICH session a log mail is about. */
+function sessionLine(lang: Lang, s: { station: string; startMs: number; endMs: number; bands?: string[]; modes?: string[]; mhz?: Record<string, string> }, kind: 'reminder' | 'strike'): string {
+  const term = (v: string) => TERMS[lang][v] ?? v;
+  const what = [(s.bands ?? []).map((b) => fmtBand(term(b), s.mhz?.[b] ? { [term(b)]: s.mhz[b] } : undefined)).join(' + '), (s.modes ?? []).map(term).join(' + ')].filter(Boolean).join(' / ');
+  const where = what ? `${s.station} (${what})` : s.station;
+  const when = `${fmtRangeUtc(s.startMs, s.endMs, lang)} (${fmtSerbianClock(s.startMs, s.endMs, lang)})`;
+  return {
+    'sr-Latn': kind === 'reminder' ? `Ovaj podsetnik se odnosi na tvoj termin na ${where}, ${when}.` : `Ovo obaveštenje se odnosi na tvoj termin na ${where}, ${when}.`,
+    hu: kind === 'reminder' ? `Ez az emlékeztető a(z) ${where} hívójelen töltött időpontodra vonatkozik: ${when}.` : `Ez az értesítés a(z) ${where} hívójelen töltött időpontodra vonatkozik: ${when}.`,
+    en: kind === 'reminder' ? `This reminder is for your session on ${where}, ${when}.` : `This notice is for your session on ${where}, ${when}.`,
+  }[lang];
+}
+
+/**
+ * What the missed-log counter is, stated exactly as the code works: sessions whose deadline passed without a log are
+ * "missed"; a session that has its log in time resets the count to 0; at 3 in a row booking is paused (login and
+ * sending logs still work, the administrator can lift it).
+ */
+function counterText(lang: Lang, n: number, pending: boolean): string {
+  const next = n + 1;
+  return {
+    'sr-Latn': `Trenutno imaš ${n} od 3 propuštena dnevnika zaredom. Kad stigneš do 3, biće ti pauzirane rezervacije na sajtu (i dalje možeš da se prijaviš i šalješ dnevnike; administrator može da ukine pauzu). Dnevnik poslat na vreme za sledeći termin vraća brojač na nulu.${pending ? ` Ako i ovaj dnevnik propustiš, brojač postaje ${next} od 3.` : ''}`,
+    hu: `Jelenleg ${n} / 3 egymást követő lekésett naplód van. Ha eléri a 3-at, a foglalás az oldalon szünetel (be tudsz lépni és naplót küldeni; az adminisztrátor feloldhatja a szünetet). A következő időszakra időben beküldött napló nullára állítja a számlálót.${pending ? ` Ha ezt a naplót is lekésed, a számláló ${next} / 3 lesz.` : ''}`,
+    en: `You currently have ${n} of 3 missed logs in a row. If you reach 3, you will be banned from booking on the website (you can still log in and send logs; the administrator can lift the ban). A log sent on time for a later session resets the count to 0.${pending ? ` If this log is missed too, the count becomes ${next} of 3.` : ''}`,
+  }[lang];
+}
 
 /** Label for the same time in Serbian local time (the server does not know the reader's own time zone). */
 const SERBIA: Record<Lang, string> = { 'sr-Latn': 'Vreme u Srbiji', hu: 'Szerbiai idő szerint', en: 'Serbian time' };
@@ -162,7 +192,7 @@ const TERMS: Record<Lang, Record<string, string>> = {
 
 export function bookingEmail(
   to: string,
-  b: { callsign: string; firstName?: string; station: string; band: string; modes: string[]; startMs: number; endMs: number; lockHours: number; nowMs?: number },
+  b: { callsign: string; firstName?: string; station: string; bands: string[]; modes: string[]; mhz?: Record<string, string>; startMs: number; endMs: number; lockHours: number; nowMs?: number },
   mySlotsUrl: string,
   lang: Lang,
   site: string,
@@ -170,9 +200,11 @@ export function bookingEmail(
   const term = (v: string) => TERMS[lang][v] ?? v;
   const range = fmtRangeUtc(b.startMs, b.endMs, lang);
   const modeText = b.modes.map(term).join(', ');
+  const bandText = b.bands.map((x) => fmtBand(term(x), b.mhz?.[x] ? { [term(x)]: b.mhz[x] } : undefined)).join(', ');
+  const bandShort = b.bands.map(term).join('+');
   const t = {
     'sr-Latn': {
-      subject: `Potvrda termina: ${b.station} (${term(b.band)}, ${modeText})`,
+      subject: `Potvrda termina: ${b.station} (${bandShort}, ${modeText})`,
       intro: 'Tvoj termin u etru je uspešno rezervisan! Evo pregleda:',
       l: ['Pozivni znak stanice', 'Vreme', 'Opseg', 'Mod'],
       outro: 'Ne zaboravi da vodiš uredan elektronski dnevnik (ADIF) i pošalješ ga preko sajta, poštuješ satnicu i uživaš u prazničnom radu!',
@@ -181,7 +213,7 @@ export function bookingEmail(
       sign: '73 i srećna Nova godina,\nYOTA tim Srbija',
     },
     hu: {
-      subject: `Időpont visszaigazolása: ${b.station} (${term(b.band)}, ${modeText})`,
+      subject: `Időpont visszaigazolása: ${b.station} (${bandShort}, ${modeText})`,
       intro: 'Az adásidőd sikeresen lefoglalva! Íme a részletek:',
       l: ['Állomás hívójele', 'Időpont', 'Sáv', 'Üzemmód'],
       outro: 'Ne felejts el pontos elektronikus naplót (ADIF) vezetni és az oldalon keresztül elküldeni, tartsd be az időkeretet, és élvezd az ünnepi rádiózást!',
@@ -190,7 +222,7 @@ export function bookingEmail(
       sign: '73 és Boldog Új Évet,\nYOTA Csapat Szerbia',
     },
     en: {
-      subject: `Booking confirmed: ${b.station} (${term(b.band)}, ${modeText})`,
+      subject: `Booking confirmed: ${b.station} (${bandShort}, ${modeText})`,
       intro: 'Your operating block is confirmed! Here are the details:',
       l: ['Station callsign', 'Time', 'Band', 'Mode'],
       outro: 'Remember to keep an accurate electronic log (ADIF) and send it through the website, stick to your time slot, and enjoy the holiday operating!',
@@ -212,7 +244,7 @@ export function bookingEmail(
     en: `You can cancel or shorten this booking until ${b.lockHours} hours before each block starts; after that, ask the site administrator.`,
   }[lang];
   const rows: [string, string][] = [
-    [t.l[0], b.station], [t.l[1], range], [SERBIA[lang], fmtRangeSerbia(b.startMs, b.endMs, lang)], [t.l[2], term(b.band)], [MODE_LABEL[lang][b.modes.length > 1 ? 1 : 0], modeText],
+    [t.l[0], b.station], [t.l[1], range], [SERBIA[lang], fmtRangeSerbia(b.startMs, b.endMs, lang)], [BAND_LABEL[lang][b.bands.length > 1 ? 1 : 0], bandText], [MODE_LABEL[lang][b.modes.length > 1 ? 1 : 0], modeText],
   ];
   const logUrl = mySlotsUrl.replace(/\/my-slots$/, '/send-log');
   return compose({
@@ -227,7 +259,7 @@ export function bookingEmail(
 /** To the site owner when an operator sends a log; the file is attached. */
 export function logNotificationEmail(
   to: string,
-  l: { operator: string; station: string; note: string; filename: string; qsos: number; size: number; content: Buffer },
+  l: { operator: string; station: string; note: string; filename: string; qsos: number; size: number; content: Buffer; uploadedMs?: number; sessions?: { startMs: number; endMs: number; bands: string[]; modes: string[] }[]; mhz?: Record<string, string> },
   adminUrl: string,
   lang: Lang,
   site: string,
@@ -237,25 +269,37 @@ export function logNotificationEmail(
     hu: { subject: `Új napló: ${l.operator} (${l.station})`, intro: 'Új napló érkezett (mellékletben).', l: ['Operátor', 'Állomás', 'QSO-k száma', 'Méret', 'Megjegyzés'] },
     en: { subject: `New log: ${l.operator} (${l.station})`, intro: 'A new log has arrived (attached).', l: ['Operator', 'Station', 'QSO count', 'Size', 'Note'] },
   }[lang];
+  const term = (v: string) => TERMS[lang][v] ?? v;
+  const extra = {
+    'sr-Latn': { sess: 'Termin', none: 'nijedan otvoren termin nije čekao ovaj dnevnik', fwd: 'Prosledi ovaj dnevnik glavnim organizatorima YOTA.', up: 'Poslato (UTC)' },
+    hu: { sess: 'Időpont', none: 'egyetlen nyitott időpont sem várt erre a naplóra', fwd: 'Továbbítsd ezt a naplót a YOTA fő szervezőinek.', up: 'Beküldve (UTC)' },
+    en: { sess: 'Session', none: 'no open session was waiting for this log', fwd: 'Please pass this log on to the main YOTA organisers.', up: 'Uploaded (UTC)' },
+  }[lang];
+  const sess = (l.sessions ?? []).map((x): [string, string] => {
+    const what = [x.bands.map((b) => fmtBand(term(b), l.mhz?.[b] ? { [term(b)]: l.mhz[b] } : undefined)).join(' + '), x.modes.map(term).join(' + ')].filter(Boolean).join(' / ');
+    return [extra.sess, `${l.station}${what ? ` (${what})` : ''}, ${fmtRangeUtc(x.startMs, x.endMs, lang)} (${fmtSerbianClock(x.startMs, x.endMs, lang)})`];
+  });
   const rows: [string, string][] = [
-    [t.l[0], l.operator], [t.l[1], l.station], [t.l[2], String(l.qsos)], [t.l[3], `${Math.ceil(l.size / 1024)} kB`], [t.l[4], l.note || '-'],
+    [t.l[0], l.operator], [t.l[1], l.station], ...(sess.length ? sess : ([[extra.sess, extra.none]] as [string, string][])),
+    ...(l.uploadedMs ? ([[extra.up, new Date(l.uploadedMs).toISOString().replace('T', ' ').slice(0, 16)]] as [string, string][]) : []),
+    [t.l[2], String(l.qsos)], [t.l[3], `${Math.ceil(l.size / 1024)} kB`], [t.l[4], l.note || '-'],
   ];
   return compose({
     to, lang, site,
     kind: 'log',
     subject: t.subject,
-    text: `${t.intro}\n\n${lines(rows)}\n\n${adminUrl}`,
-    html: `${p(t.intro)}${table(rows)}${link(adminUrl)}`,
+    text: `${t.intro}\n\n${lines(rows)}\n\n${extra.fwd}\n\n${adminUrl}`,
+    html: `${p(t.intro)}${table(rows)}${p(extra.fwd)}${link(adminUrl)}`,
     attachments: [{ filename: l.filename, content: l.content, contentType: 'text/plain' }],
   });
 }
 
-interface SessionInfo { operator: string; firstName?: string; station: string; startMs: number; endMs: number }
+interface SessionInfo { operator: string; firstName?: string; station: string; startMs: number; endMs: number; bands?: string[]; modes?: string[]; mhz?: Record<string, string> }
 
 /** About an hour before a session: time to set up. */
 export function startReminderEmail(
   to: string,
-  s: SessionInfo & { bands: string[]; modes: string[] },
+  s: SessionInfo & { bands: string[]; modes: string[]; mhz?: Record<string, string> },
   mySlotsUrl: string,
   lang: Lang,
   site: string,
@@ -287,7 +331,7 @@ export function startReminderEmail(
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
   const rows: [string, string][] = [
     [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [t.l[2], fmtRangeSerbia(s.startMs, s.endMs, lang)],
-    [t.l[3], s.bands.map(term).join(', ')], [MODE_LABEL[lang][s.modes.length > 1 ? 1 : 0], s.modes.map(term).join(', ')],
+    [BAND_LABEL[lang][s.bands.length > 1 ? 1 : 0], s.bands.map((x) => fmtBand(term(x), s.mhz?.[x] ? { [term(x)]: s.mhz[x] } : undefined)).join(', ')], [MODE_LABEL[lang][s.modes.length > 1 ? 1 : 0], s.modes.map(term).join(', ')],
   ];
   return compose({
     to, lang, site,
@@ -301,7 +345,7 @@ export function startReminderEmail(
 /** Reminder 1, 2 or 3 (the last one) that a log is still missing. */
 export function logReminderEmail(
   to: string,
-  s: SessionInfo & { stage: number; deadlineMs: number; hoursLeft: number },
+  s: SessionInfo & { stage: number; deadlineMs: number; hoursLeft: number; strikes?: number },
   logUrl: string,
   lang: Lang,
   site: string,
@@ -335,6 +379,8 @@ export function logReminderEmail(
     },
   }[lang];
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
+  const about = sessionLine(lang, s, 'reminder');
+  const counter = counterText(lang, s.strikes ?? 0, true);
   const rows: [string, string][] = [
     [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [SERBIA[lang], fmtRangeSerbia(s.startMs, s.endMs, lang)], [t.l[2], fmtDeadline(s.deadlineMs, lang)],
   ];
@@ -342,8 +388,8 @@ export function logReminderEmail(
     to, lang, site,
     kind: 'reminder',
     subject: t.subject,
-    text: `${hi}\n\n${t.intro}\n\n${lines(rows)}\n\n${t.send} ${logUrl}\n\n${LOG_RULE[lang]}\n\n${SIGN[lang]}`,
-    html: `${p(hi)}${p(t.intro)}${table(rows)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(LOG_RULE[lang])}${p(SIGN[lang])}`,
+    text: `${hi}\n\n${t.intro}\n\n${about}\n\n${lines(rows)}\n\n${t.send} ${logUrl}\n\n${LOG_RULE[lang]}\n\n${counter}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${p(about)}${table(rows)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(LOG_RULE[lang])}${p(counter)}${p(SIGN[lang])}`,
   });
 }
 
@@ -352,7 +398,7 @@ export function strikeEmail(to: string, s: SessionInfo & { strikes: number }, lo
   const t = {
     'sr-Latn': {
       subject: `Propušten rok za dnevnik (${s.station})`,
-      intro: `Nismo dobili dnevnik za tvoj termin na ${s.station} u roku. Propuštenih rokova zaredom: ${s.strikes} od 3. Dnevnik i dalje možeš da pošalješ, a svaki sledeći termin sa dnevnikom na vreme vraća brojač na nulu.`,
+      intro: `Nismo dobili dnevnik za tvoj termin na ${s.station} u roku. Propuštenih rokova zaredom: ${s.strikes} od 3. Dnevnik i dalje možeš da pošalješ, a sledeći termin sa dnevnikom na vreme vraća brojač na nulu.`,
       send: 'Pošalji dnevnik:',
     },
     hu: {
@@ -367,7 +413,7 @@ export function strikeEmail(to: string, s: SessionInfo & { strikes: number }, lo
     },
   }[lang];
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
-  const when = `${fmtRangeUtc(s.startMs, s.endMs, lang)}\n${SERBIA[lang]}: ${fmtRangeSerbia(s.startMs, s.endMs, lang)}`;
+  const when = `${sessionLine(lang, s, 'strike')}\n\n${fmtRangeUtc(s.startMs, s.endMs, lang)}\n${SERBIA[lang]}: ${fmtRangeSerbia(s.startMs, s.endMs, lang)}\n\n${counterText(lang, s.strikes, false)}`;
   return compose({
     to, lang, site,
     kind: 'strike',
@@ -379,6 +425,7 @@ export function strikeEmail(to: string, s: SessionInfo & { strikes: number }, lo
 
 /** Booking paused after three missed deadlines in a row: to the operator. */
 export function banEmail(to: string, operator: Recipient, logUrl: string, lang: Lang, site: string): MailMessage {
+  const count = counterText(lang, 3, false);
   const t = {
     'sr-Latn': {
       subject: 'Rezervacije za tvoj nalog su pauzirane',
@@ -401,8 +448,8 @@ export function banEmail(to: string, operator: Recipient, logUrl: string, lang: 
     to, lang, site,
     kind: 'ban',
     subject: t.subject,
-    text: `${hi}\n\n${t.intro}\n\n${t.send} ${logUrl}\n\n${SIGN[lang]}`,
-    html: `${p(hi)}${p(t.intro)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(SIGN[lang])}`,
+    text: `${hi}\n\n${t.intro}\n\n${count}\n\n${t.send} ${logUrl}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${p(count)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(SIGN[lang])}`,
   });
 }
 

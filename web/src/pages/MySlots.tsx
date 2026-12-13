@@ -20,7 +20,7 @@ export function MySlots() {
   const { t, tp, locale } = useI18n();
   const [managing, setManaging] = useState<Span | null>(null);
   const zone = useZoneLabel();
-  const mine = useMemo(() => mergeSpans(bookings.filter((b) => b.callsign === user?.callsign), config?.modes), [bookings, user, config]);
+  const mine = useMemo(() => mergeSpans(bookings.filter((b) => b.callsign === user?.callsign), config?.modes, config?.bands), [bookings, user, config]);
   if (!user) return <Navigate to="/login" replace />;
   if (user.role === 'admin') return <Navigate to="/admin" replace />;
   const now = nowMs();
@@ -34,7 +34,7 @@ export function MySlots() {
     <li key={s.key} className="slot-card">
       <div className="slot-main">
         <span className="mono slot-station">{s.station}</span>
-        <BandChip band={s.band} modes={s.modes} />
+        <BandChip bands={s.bands} modes={s.modes} />
         <span className="muted">{tp('slots.hours', (s.endMs - s.startMs) / SLOT_MS / 2, { h: fmtH((s.endMs - s.startMs) / SLOT_MS / 2) })}</span>
       </div>
       <div className="slot-when">{fmtSpan(s.startMs, s.endMs, tz, suffix)}</div>

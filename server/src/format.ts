@@ -26,6 +26,22 @@ export function belgradeTag(ms: number): string {
   return `Europe/Belgrade, ${name.replace('GMT', 'UTC')}`;
 }
 
+/** "20m (14 MHz)": a band with its frequency when the config has one. */
+export function fmtBand(band: string, mhz?: Record<string, string>): string {
+  return mhz?.[band] ? `${band} (${mhz[band]} MHz)` : band;
+}
+
+const SERBIAN_TIME: Record<Lang, string> = { 'sr-Latn': 'po vremenu u Srbiji', hu: 'szerbiai idő szerint', en: 'Serbian time' };
+/** "19:00-20:30 Serbian time": the clock part only when the Serbian date is the same as the UTC date, else with the dates. */
+export function fmtSerbianClock(startMs: number, endMs: number, lang: Lang): string {
+  const clock = (ms: number) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Belgrade', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms));
+  const day = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Belgrade' }).format(new Date(ms));
+  const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  if (day(startMs) === utcDay(startMs) && day(endMs - 1) === utcDay(startMs) && day(endMs) === day(startMs)) return `${clock(startMs)}-${clock(endMs)} ${SERBIAN_TIME[lang]}`;
+  const part = (ms: number) => new Intl.DateTimeFormat(LOCALE[lang], { timeZone: 'Europe/Belgrade', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms));
+  return `${part(startMs)} - ${part(endMs)} ${SERBIAN_TIME[lang]}`;
+}
+
 /** The same range in Serbian local time (Europe/Belgrade). */
 export function fmtRangeSerbia(startMs: number, endMs: number, lang: Lang): string {
   const part = (ms: number) =>

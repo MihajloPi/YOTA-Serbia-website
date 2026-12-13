@@ -3,13 +3,13 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Ctx, requireAdmin } from '../ctx';
 import { PASSWORD_MESSAGES, checkPassword, cleanText, hashPassword } from '../auth';
-import { expandSlots, readModes, validateChoice } from '../bookingRules';
+import { expandSlots, readChoice, validateChoice } from '../bookingRules';
 import { strikeCount } from '../reminders';
 import { SELECT, type Row, publicBooking, toExisting, writeBooking } from './bookings';
 
 export const NOTE_MAX = 200;
 /** Admin may edit long merged spans: up to the whole 31-day window. */
-const ADMIN_MAX_BLOCKS = 31 * 48 * 6; // slots x the most modes one booking may hold
+const ADMIN_MAX_BLOCKS = 31 * 48 * 12; // slots x the most modes one booking may hold
 
 function csvCell(v: unknown): string {
   let s = String(v ?? '');
@@ -40,9 +40,9 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
       .prepare("SELECT id, callsign, banned FROM users WHERE id = ? AND role <> 'admin' AND (email_verified = 1 OR legacy = 1)")
       .get(Number(b.userId) || 0) as { id: number; callsign: string; banned: number } | undefined;
     if (!user) return reply.code(400).send({ error: 'invalid_user', message: 'Choose an existing operator.' });
-    const choiceErr = validateChoice(cfg, b.station, b.band);
+    const choiceErr = validateChoice(cfg, b.station);
     if (choiceErr) return reply.code(choiceErr.status).send({ error: choiceErr.code, ...choiceErr });
-    const rm = readModes(cfg, b);
+    const rm = readChoice(cfg, b);
     if (!rm.ok) return reply.code(rm.error.status).send({ error: rm.error.code, ...rm.error });
     const note = cleanText(b.note, NOTE_MAX);
     if (note === null) return reply.code(400).send({ error: 'invalid_note', message: `Notes are plain text of at most ${NOTE_MAX} characters.` });
@@ -58,7 +58,7 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
       ctx,
       {
         station: (b.station as string).toUpperCase(),
-        band: b.band as string,
+        bands: rm.bands,
         modes: rm.modes,
         userId: user.id,
         userCallsign: user.callsign,
@@ -177,16 +177,18 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
       .all(cfg.year) as { id: number; event_year: number; station_callsign: string; callsign: string; band: string; mode: string; slot_start_utc: string; created_at: string; note: string; first_name: string; last_name: string }[];
     const grouped = new Map<string, Record<string, unknown>>();
     const modeLists = new Map<string, string[]>();
+    const bandLists = new Map<string, string[]>();
     for (const r of rows) {
-      const k = [r.station_callsign, r.callsign, r.band, r.slot_start_utc].join('|');
+      const k = [r.station_callsign, r.callsign, r.slot_start_utc].join('|');
       const g = grouped.get(k);
-      if (g) modeLists.get(k)!.push(r.mode);
-      else modeLists.set(k, [r.mode]);
+      if (g) { modeLists.get(k)!.push(r.mode); bandLists.get(k)!.push(r.band); }
+      else { modeLists.set(k, [r.mode]); bandLists.set(k, [r.band]); }
       if (!g) grouped.set(k, { id: r.id, event_year: r.event_year, station: r.station_callsign, operator: r.callsign, band: r.band, modes: r.mode, slot_start_utc: r.slot_start_utc, created_at: r.created_at, note: r.note, first_name: r.first_name, last_name: r.last_name });
     }
     // one line per 30-minute slot, all modes of that slot in one cell
     const head = 'id,event_year,station,operator,band,modes,slot_start_utc,created_at,note,first_name,last_name';
-    for (const [k, list] of modeLists) grouped.get(k)!.modes = [...list].sort((a, b) => cfg.modes.indexOf(a) - cfg.modes.indexOf(b)).join('+');
+    for (const [k, list] of modeLists) grouped.get(k)!.modes = [...new Set(list)].sort((a, b) => cfg.modes.indexOf(a) - cfg.modes.indexOf(b)).join('+');
+    for (const [k, list] of bandLists) grouped.get(k)!.band = [...new Set(list)].sort((a, b) => cfg.bands.indexOf(a) - cfg.bands.indexOf(b)).join('+');
     const body = [...grouped.values()].map((r) => Object.values(r).map(csvCell).join(','));
     return reply
       .header('Content-Type', 'text/csv; charset=utf-8')

@@ -9,7 +9,7 @@
   var query = window.matchMedia('(prefers-color-scheme: light)');
   var current = 'system';
   // Settings cookie (whitelisted keys only, never trusted for anything but display): read first, localStorage is the fallback
-  var KEYS = ['lang', 'theme', 'tz', 'station', 'band', 'modes'];
+  var KEYS = ['lang', 'theme', 'tz', 'station', 'band', 'bands', 'modes'];
   function readPrefs() {
     try {
       var m = document.cookie.match(/(?:^|;\s*)yota_prefs=([^;]*)/);

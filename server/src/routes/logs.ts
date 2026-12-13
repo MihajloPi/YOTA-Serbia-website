@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type Ctx, requireAdmin, requireUser, requireVerified } from '../ctx';
-import { STRIKE_LIMIT, settleLogs, strikeCount } from '../reminders';
+import { STRIKE_LIMIT, sessionTags, settleLogs, strikeCount, syncSessions } from '../reminders';
 import { toIso } from '../bookingRules';
 import { cleanText } from '../auth';
 import { logNotificationEmail } from '../emails';
@@ -109,7 +109,12 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
       .run(u.id, station, note, filename, file, data.length, info.qsos, new Date(ctx.now()).toISOString()).lastInsertRowid;
 
     db.prepare('INSERT INTO log_receipts(user_id, station_callsign, created_at) VALUES (?,?,?)').run(u.id, station, new Date(ctx.now()).toISOString());
+    syncSessions(ctx, u.id);
+    const waiting = db.prepare("SELECT id, start_ms, end_ms FROM operating_sessions WHERE user_id = ? AND station_callsign = ? AND status = 'open' ORDER BY start_ms").all(u.id, station) as { id: number; start_ms: number; end_ms: number }[];
     settleLogs(ctx, u.id); // covers every open session on this station that has started
+    const covered = waiting
+      .filter((w) => (db.prepare('SELECT status FROM operating_sessions WHERE id = ?').get(w.id) as { status: string } | undefined)?.status === 'satisfied')
+      .map((w) => ({ startMs: w.start_ms, endMs: w.end_ms, ...sessionTags(ctx, u.id, station, w.start_ms, w.end_ms) }));
     // fire-and-forget notification to the owner; a mail problem never fails the upload
     try {
       if (ctx.adminEmail) {
@@ -117,7 +122,7 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
         ctx.mailer.enqueue(
           logNotificationEmail(
             ctx.adminEmail,
-            { operator: u.callsign, station, note, filename: `${u.callsign}_${station}_${filename}`, qsos: info.qsos, size: data.length, content: data },
+            { operator: u.callsign, station, note, filename: `${u.callsign}_${station}_${filename}`, qsos: info.qsos, size: data.length, content: data, uploadedMs: ctx.now(), sessions: covered, mhz: cfg.bandMhz },
             `${ctx.publicUrl.replace(/\/+$/, '')}/admin`,
             asLang(admin?.lang),
             ctx.publicUrl,

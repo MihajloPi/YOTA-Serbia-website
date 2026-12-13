@@ -7,7 +7,8 @@
 | `year` | Event year; bookings are stored per year |
 | `callsigns` | The shared callsigns, e.g. `YT26YOTA`, `YU26YOTA` |
 | `allowedPrefixes` | Operator prefixes that may sign up (`YT`, `YU`) |
-| `bands`, `modes` | Choices in the booking dialog |
+| `bands` | Choices in the booking dialog. Each entry is a name (`"20m"`) or `{ "name": "20m", "mhz": "14" }`; the optional `mhz` text is shown as "20m (14 MHz)" in dialogs, details, legend, My slots and emails (the calendar block keeps the short "20m"). Satellite has no frequency. |
+| `modes` | Choices in the booking dialog |
 | `startUtc`, `endUtc` | Booking window |
 | `cancelLockHours` | Hours before a block starts when operators can no longer cancel it (default 12) |
 

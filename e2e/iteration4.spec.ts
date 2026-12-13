@@ -1,5 +1,6 @@
 /** Iteration 4: several modes per booking, the e-mailed login code, the rules shown at the top of the booking dialog. */
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { pickBands, pickModesIn } from './pick';
 
 const PW = 'correct-horse-9';
 const emailOf = (cs: string) => `${cs.toLowerCase()}@example.org`;
@@ -37,11 +38,7 @@ async function gotoDay(page: Page, station: string, day: string) {
   await page.locator('#jump').fill(day);
 }
 async function pickModes(page: Page, want: string[]) {
-  const dlg = page.getByRole('dialog');
-  for (const cb of await dlg.getByRole('checkbox').all()) {
-    const name = ((await cb.evaluate((el) => el.closest('label')?.textContent ?? '')) as string).trim();
-    if ((await cb.isChecked()) !== want.includes(name)) await cb.setChecked(want.includes(name));
-  }
+  await pickModesIn(page.getByRole('dialog'), want);
 }
 const api = (page: Page, body: object) => page.request.post('/api/bookings', { data: body });
 
@@ -54,7 +51,7 @@ test('one booking with two modes: stripes, text, details, alongside, cancel free
   await slot(a.page, '2026-12-26T10:00:00Z').click();
   await slot(a.page, '2026-12-26T10:30:00Z').click();
   await expect(a.page.getByRole('dialog')).toContainText('2 blocks of 30 minutes');
-  await a.page.getByRole('dialog').getByLabel('Band').selectOption('20m');
+  await pickBands(a.page.getByRole('dialog'), ['20m']);
   await pickModes(a.page, ['CW', 'FT8']);
   // at least one mode is required
   await pickModes(a.page, []);
@@ -78,11 +75,14 @@ test('one booking with two modes: stripes, text, details, alongside, cancel free
   await expect(b.page.getByRole('dialog')).toContainText('FT8');
   // a different mode on the same band at the same time is accepted ("alongside"); the same mode is refused with both clashes named
   await b.page.getByRole('button', { name: 'Book this time on another band/mode' }).click();
-  await b.page.getByRole('dialog').getByLabel('Band').selectOption('20m');
+  await pickBands(b.page.getByRole('dialog'), ['20m']);
+  // the dialog already greys what A holds at this time; the server would refuse it too (checked in the API tests)
+  const bdlg = b.page.getByRole('dialog');
+  await expect(bdlg.getByRole('checkbox', { name: 'CW taken' })).toBeDisabled();
+  await expect(bdlg.getByRole('checkbox', { name: 'FT8 taken' })).toBeDisabled();
   await pickModes(b.page, ['CW', 'FT8', 'RTTY']);
-  await b.page.getByRole('dialog').getByRole('button', { name: 'Confirm booking' }).click();
-  await expect(b.page.getByRole('dialog').getByRole('alert')).toContainText('CW+FT8');
-  await pickModes(b.page, ['RTTY']);
+  await expect(bdlg.getByRole('checkbox', { name: 'RTTY' })).toBeChecked();
+  await expect(bdlg.getByRole('checkbox', { name: 'CW taken' })).not.toBeChecked();
   await b.page.getByRole('dialog').getByRole('button', { name: 'Confirm booking' }).click();
   await expect(b.page.locator('.tl-block.own')).toHaveCount(1);
 

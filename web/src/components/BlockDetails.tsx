@@ -20,7 +20,8 @@ export function BlockDetails({ span, onClose, onBookOther, onManage, onEdit }: {
       <dl className="details">
         <dt>{t('details.operator')}</dt><dd className="mono">{span.callsign}</dd>
         <dt>{t('book.callsign')}</dt><dd className="mono">{span.station}</dd>
-        <dt>{t('admin.bandMode')}</dt><dd><BandChip band={span.band} modes={span.modes} /></dd>
+        <dt>{t(span.bands.length > 1 ? 'details.bands' : 'details.band')}</dt><dd className="chip-list">{span.bands.map((b) => <BandChip key={b} band={b} />)}</dd>
+        <dt>{t(span.modes.length > 1 ? 'details.modes' : 'details.mode')}</dt><dd><BandChip bands={[span.band]} modes={span.modes} expand modesOnly /></dd>
         <dt>{t('details.time')}</dt>
         <dd>
           <div>{fmtUtcRange(span.startMs, span.endMs)}</div>

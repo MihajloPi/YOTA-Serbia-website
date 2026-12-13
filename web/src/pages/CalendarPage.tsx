@@ -50,7 +50,7 @@ export function CalendarPage() {
   function bookOther(span: Span) {
     const from = Math.max(span.startMs, Math.floor(nowMs() / SLOT_MS) * SLOT_MS);
     setDetails(null);
-    book(from, Math.min(span.endMs, from + 96 * SLOT_MS), { band: span.band, modes: span.modes });
+    book(from, Math.min(span.endMs, from + 96 * SLOT_MS), { band: span.bands[0], modes: span.modes });
   }
 
   return (

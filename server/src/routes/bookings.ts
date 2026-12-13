@@ -10,7 +10,7 @@ import {
   findConflict,
   parseUtc,
   toIso,
-  readModes,
+  readChoice,
   validateChoice,
 } from '../bookingRules';
 
@@ -57,8 +57,8 @@ export type PublicBooking = ReturnType<typeof publicBooking>;
 
 export interface NewBooking {
   station: string;
-  band: string;
-  /** One or more modes: the booking is slots x modes rows. */
+  /** One or more bands and modes: the booking is slots x bands x modes rows. */
+  bands: string[];
   modes: string[];
   userId: number;
   userCallsign: string;
@@ -93,23 +93,25 @@ export function writeBooking(ctx: Ctx, n: NewBooking, replaceIds: number[] = [])
          AND (b.station_callsign = ? OR b.user_id = ?)`,
       )
       .all(cfg.year, toIso(first), toIso(last), n.station, n.userId) as Row[];
-    const conflict = findConflict(rows.map(toExisting), { station: n.station, band: n.band, modes: n.modes, userId: n.userId, slots: n.slots, modeOrder: ctx.cfg.modes });
+    const conflict = findConflict(rows.map(toExisting), { station: n.station, bands: n.bands, modes: n.modes, userId: n.userId, slots: n.slots, modeOrder: ctx.cfg.modes, bandOrder: ctx.cfg.bands });
     if (conflict) throw new Conflict(conflict); // rolls the deletes back too
     const insert = db.prepare(
       'INSERT INTO bookings(event_year, station_callsign, user_id, band, mode, slot_start_utc, created_at, note, by_admin) VALUES (?,?,?,?,?,?,?,?,?)',
     );
     return n.slots.flatMap((s) =>
-      n.modes.map((mode) =>
-        publicBooking({
-          id: Number(insert.run(cfg.year, n.station, n.userId, n.band, mode, toIso(s), createdAt, n.note, n.byAdmin ? 1 : 0).lastInsertRowid),
-          station: n.station,
-          userId: n.userId,
-          userCallsign: n.userCallsign,
-          band: n.band,
-          mode,
-          slotStartMs: s,
-          note: n.note,
-        }),
+      n.bands.flatMap((band) =>
+        n.modes.map((mode) =>
+          publicBooking({
+            id: Number(insert.run(cfg.year, n.station, n.userId, band, mode, toIso(s), createdAt, n.note, n.byAdmin ? 1 : 0).lastInsertRowid),
+            station: n.station,
+            userId: n.userId,
+            userCallsign: n.userCallsign,
+            band,
+            mode,
+            slotStartMs: s,
+            note: n.note,
+          }),
+        ),
       ),
     );
   });
@@ -129,6 +131,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     callsigns: cfg.callsigns,
     allowedPrefixes: cfg.allowedPrefixes,
     bands: cfg.bands,
+    bandMhz: cfg.bandMhz,
     modes: cfg.modes,
     startUtc: cfg.startUtc,
     endUtc: cfg.endUtc,
@@ -183,17 +186,16 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!u.firstName || !u.lastName)
       return reply.code(403).send({ error: 'name_required', message: 'Add your first and last name before booking.' });
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const choiceErr = validateChoice(cfg, b.station, b.band);
+    const choiceErr = validateChoice(cfg, b.station);
     if (choiceErr) return reply.code(choiceErr.status).send({ error: choiceErr.code, ...choiceErr });
-    const rm = readModes(cfg, b);
+    const rm = readChoice(cfg, b);
     if (!rm.ok) return reply.code(rm.error.status).send({ error: rm.error.code, ...rm.error });
     const station = (b.station as string).toUpperCase();
-    const band = b.band as string;
-    const modes = rm.modes;
+    const { bands, modes } = rm;
     const sl = expandSlots(cfg, b.start, b.end, ctx.now(), false);
     if (!sl.ok) return reply.code(sl.error.status).send({ error: sl.error.code, ...sl.error });
 
-    const res = writeBooking(ctx, { station, band, modes, userId: u.id, userCallsign: u.callsign, slots: sl.slots, note: '' });
+    const res = writeBooking(ctx, { station, bands, modes, userId: u.id, userCallsign: u.callsign, slots: sl.slots, note: '' });
     if ('conflict' in res) return reply.code(res.conflict.status).send({ error: res.conflict.code, ...res.conflict });
     ctx.hub.broadcast({ type: 'booking.created', bookings: res.created });
     // Confirmation email: fire-and-forget, can never fail or delay the booking.
@@ -202,7 +204,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
         ctx.mailer.enqueue(
           bookingEmail(
             u.email,
-            { callsign: u.callsign, firstName: u.firstName, station, band, modes, startMs: sl.slots[0], endMs: sl.slots[sl.slots.length - 1] + SLOT_MS, lockHours: cfg.cancelLockHours, nowMs: ctx.now() },
+            { callsign: u.callsign, firstName: u.firstName, station, bands, modes, mhz: cfg.bandMhz, startMs: sl.slots[0], endMs: sl.slots[sl.slots.length - 1] + SLOT_MS, lockHours: cfg.cancelLockHours, nowMs: ctx.now() },
             `${ctx.publicUrl.replace(/\/+$/, '')}/my-slots`,
             u.lang,
             ctx.publicUrl,

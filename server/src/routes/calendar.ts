@@ -18,7 +18,7 @@ export function calendarRoutes(app: FastifyInstance, ctx: Ctx) {
          WHERE b.event_year = ? AND b.station_callsign = ? ORDER BY b.slot_start_utc`,
       )
       .all(ctx.cfg.year, station) as Parameters<typeof toExisting>[0][];
-    const ics = buildIcs(station, ctx.cfg.year, mergeBlocks(rows.map(toExisting), ctx.cfg.modes), ctx.now());
+    const ics = buildIcs(station, ctx.cfg.year, mergeBlocks(rows.map(toExisting), ctx.cfg.modes, ctx.cfg.bands), ctx.now());
     return reply
       .header('Content-Type', 'text/calendar; charset=utf-8')
       .header('Content-Disposition', `inline; filename="${station}.ics"`)
