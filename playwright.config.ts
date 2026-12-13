@@ -11,7 +11,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
     locale: 'en-US',
     // The site opens in Serbian for everyone; tests that read English choose it like a visitor would.
-    storageState: { cookies: [], origins: [{ origin: 'http://localhost:3200', localStorage: [{ name: 'lang', value: 'en' }] }] },
+    storageState: { cookies: [], origins: [{ origin: 'http://localhost:3200', localStorage: [{ name: 'lang', value: 'en' }, { name: 'cookieNoticeSeen', value: '1' }] }] },
   },
   webServer: {
     command: 'node e2e/start-server.mjs',

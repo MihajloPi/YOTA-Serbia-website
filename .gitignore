@@ -5,6 +5,23 @@ CLAUDE.local.md
 .claude.json
 .mcp.json
 .claudeignore
+.claude*
+CLAUDE*.md
+.agents/
+skills-lock.json
+.skills/
+.mcp*.json
+.cursor/
+.cursorrules
+.windsurf/
+.codex/
+.gemini/
+.aider*
+.continue/
+.copilot/
+AGENTS.md
+GEMINI.md
+.worktrees/
 
 # --- Node ---
 node_modules/
@@ -36,3 +53,4 @@ test-results/
 Thumbs.db
 .idea/
 .vscode/
+/.agents

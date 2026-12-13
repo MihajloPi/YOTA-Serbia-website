@@ -85,7 +85,25 @@ export function fmtSpan(startMs: number, endMs: number, tz: string, suffix = '')
   return `${fmtDateTime(startMs, tz)}-${fmtTime(endMs, tz)}${s}${nextDay ? ` (${fmtDate(endMs, tz)})` : ''}`;
 }
 export const fmtUtcRange = (startMs: number, endMs: number) => fmtSpan(startMs, endMs, 'UTC', 'UTC');
-export const fmtLocalRange = (startMs: number, endMs: number, tz: string) => `${fmtSpan(startMs, endMs, tz)} (${tz})`;
+/** "UTC+1" / "UTC-3:30" for a zone at an instant. */
+export function utcOffsetLabel(tz: string, atMs: number): string {
+  const min = Math.round(offsetMs(atMs, tz) / 60000);
+  if (min === 0) return 'UTC';
+  const a = Math.abs(min);
+  return `UTC${min < 0 ? '-' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${String(a % 60).padStart(2, '0')}` : ''}`;
+}
+/** The one zone format used everywhere: "Europe/Belgrade, UTC+1" (shown inside parentheses). */
+/** Old IANA ids some browsers still report, shown under their current names (Intl accepts either). */
+const LEGACY_ZONES: Record<string, string> = {
+  'Asia/Calcutta': 'Asia/Kolkata', 'Asia/Katmandu': 'Asia/Kathmandu', 'Asia/Saigon': 'Asia/Ho_Chi_Minh', 'Asia/Rangoon': 'Asia/Yangon',
+  'Asia/Dacca': 'Asia/Dhaka', 'Asia/Thimbu': 'Asia/Thimphu', 'Asia/Ulan_Bator': 'Asia/Ulaanbaatar', 'Europe/Kiev': 'Europe/Kyiv',
+  'Atlantic/Faeroe': 'Atlantic/Faroe', 'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+};
+export const displayZone = (tz: string): string => LEGACY_ZONES[tz] ?? tz;
+export const zoneTag = (tz: string, atMs: number) => `${displayZone(tz)}, ${utcOffsetLabel(tz, atMs)}`;
+/** Same local calendar day (what "today" means in a zone whose midnight is not on a half hour, e.g. Kathmandu +5:45). */
+export const sameLocalDay = (a: number, b: number, tz: string) => isoDay(a, tz) === isoDay(b, tz);
+export const fmtLocalRange = (startMs: number, endMs: number, tz: string) => `${fmtSpan(startMs, endMs, tz)} (${zoneTag(tz, startMs)})`;
 export function toIsoUtc(ms: number): string {
   return new Date(ms).toISOString().replace('.000Z', 'Z');
 }

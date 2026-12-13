@@ -7,5 +7,6 @@
 | [Configuration](configuration.md) | Whoever runs the server: settings, email, yearly rotation |
 | [Architecture](architecture.md) | Developers: structure, data model, API, rules |
 | [Development](development.md) | Developers: running, testing, translations, themes |
+| [Troubleshooting](troubleshooting.md) | Whoever runs the server: site not reachable, 502, login or mail problems |
 
 Installation on Linux is described in the [main README](../README.md).

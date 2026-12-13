@@ -11,6 +11,7 @@ import { AdminBookingDialog, type AdminDraft } from '../components/AdminBookingD
 import { ChangePassword } from '../components/ChangePassword';
 import { AdminLogs } from '../components/AdminLogs';
 import { SLOT_MS, fmtLocalRange, fmtUtcRange } from '../lib/time';
+import { nowMs } from '../lib/clock';
 
 export function AdminPage() {
   const { user, config, bookings, removeIds, tzMode, localTz } = useApp();
@@ -20,7 +21,7 @@ export function AdminPage() {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [draft, setDraft] = useState<AdminDraft | null>(null);
-  const spans = useMemo(() => mergeSpans(bookings), [bookings]);
+  const spans = useMemo(() => mergeSpans(bookings, config?.modes), [bookings, config]);
 
   const load = useCallback(async () => {
     try { setUsers((await api.adminUsers()).users); } catch (e) { setMsg({ ok: false, text: errText(e) }); }
@@ -46,11 +47,11 @@ export function AdminPage() {
     if (pw) void run(() => api.adminResetPassword(u.id, pw), t('admin.pwReset', { callsign: u.callsign }));
   };
   const delSpan = (s: Span) => {
-    if (!confirm(t('admin.confirmDeleteBooking', { callsign: s.callsign, station: s.station, band: term(s.band), mode: term(s.mode) }))) return;
+    if (!confirm(t('admin.confirmDeleteBooking', { callsign: s.callsign, station: s.station, band: term(s.band), mode: s.modes.map(term).join('+') }))) return;
     void run(async () => { await api.cancel(s.ids); removeIds(s.ids); }, t('admin.bookingDeleted'));
   };
   const newBooking = () => {
-    const start = Math.floor(Math.max(Date.now(), Date.parse(config!.startUtc)) / SLOT_MS) * SLOT_MS;
+    const start = Math.floor(Math.max(nowMs(), Date.parse(config!.startUtc)) / SLOT_MS) * SLOT_MS;
     setDraft({ station: config!.callsigns[0], startMs: start, endMs: start + 2 * SLOT_MS });
   };
   return (
@@ -98,7 +99,7 @@ export function AdminPage() {
                 <tr key={s.key}>
                   <td className="mono">{s.station}</td><td className="mono">{s.callsign}<div className="muted">{nameOf(s.callsign)}</div></td>
                   <td>{fmtUtcRange(s.startMs, s.endMs)}{tzMode === 'local' && <div className="muted">{fmtLocalRange(s.startMs, s.endMs, localTz)}</div>}</td>
-                  <td><BandChip band={s.band} mode={s.mode} /></td>
+                  <td><BandChip band={s.band} modes={s.modes} /></td>
                   <td className="note-text">{s.note}</td>
                   <td className="row">
                     <button className="btn small" onClick={() => setDraft({ span: s, station: s.station, startMs: s.startMs, endMs: s.endMs })}>{t('admin.edit')}</button>

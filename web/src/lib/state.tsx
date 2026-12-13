@@ -2,6 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AUTH_LOST, api, type Booking, type EventConfig, type User } from './api';
 import { browserTz, zoneFor, type TzMode } from './time';
+import { readPrefs, savePrefs } from './prefs';
+import { nowMs, syncServerTime } from './clock';
 
 interface AppState {
   config: EventConfig | null;
@@ -21,6 +23,8 @@ interface AppState {
   localTz: string;
   ready: boolean;
   error: string | null;
+  /** server clock minus device clock, ms (0 until /api/config answered) */
+  skewMs: number;
 }
 
 const Ctx = createContext<AppState | null>(null);
@@ -37,7 +41,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [connected, setConnected] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tzMode, setTzModeState] = useState<TzMode>(() => (localStorage.getItem('tzMode') === 'local' ? 'local' : 'utc'));
+  const [skewMs, setSkewMs] = useState(0);
+  const [tzMode, setTzModeState] = useState<TzMode>(() => ((readPrefs().tz ?? localStorage.getItem('tzMode')) === 'local' ? 'local' : 'utc'));
   const localTz = useMemo(() => browserTz(), []);
   const [toastText, setToastText] = useState('');
   const toastTimer = useRef<number | undefined>(undefined);
@@ -51,7 +56,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const userRef = useRef<User | null>(null);
   userRef.current = user;
 
-  const setTzMode = useCallback((m: TzMode) => { localStorage.setItem('tzMode', m); setTzModeState(m); }, []);
+  const setTzMode = useCallback((m: TzMode) => { localStorage.setItem('tzMode', m); savePrefs({ tz: m }); setTzModeState(m); }, []);
 
   const reload = useCallback(async () => {
     try {
@@ -63,7 +68,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
+        const sent = Date.now();
         const [c, m] = await Promise.all([api.config(), api.me()]);
+        setSkewMs(syncServerTime(c.now, sent, Date.now()));
         setConfig(c); setUser(m.user);
         await reload();
       } catch (e) { setError('load'); }
@@ -139,7 +146,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value: AppState = {
     config, user, setUser, bookings, addBookings, removeIds, updateBookings, toast, connected,
-    tzMode, setTzMode, tz: zoneFor(tzMode, localTz), localTz, ready, error,
+    tzMode, setTzMode, tz: zoneFor(tzMode, localTz), localTz, ready, error, skewMs,
   };
   return (
     <Ctx.Provider value={value}>
@@ -151,7 +158,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
 /** Ticks every `ms` so "now" displays stay current. */
 export function useNow(ms = 30000): number {
-  const [n, setN] = useState(() => Date.now());
-  useEffect(() => { const i = setInterval(() => setN(Date.now()), ms); return () => clearInterval(i); }, [ms]);
+  const [n, setN] = useState(() => nowMs());
+  useEffect(() => { const i = setInterval(() => setN(nowMs()), ms); return () => clearInterval(i); }, [ms]);
   return n;
 }

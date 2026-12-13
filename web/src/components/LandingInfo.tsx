@@ -35,7 +35,7 @@ export function LandingInfo() {
         <h2 id="steps">{t('steps.title')}</h2>
         <div className="grid two">
           {card('steps.1.title', 'steps.1.desc')}
-          {card('steps.2.title', 'steps.2.desc', { from, to })}
+          {card('steps.2.title', 'steps.2.desc', { from, to, hours: String(config.cancelLockHours) })}
           {card('steps.3.title', 'steps.3.desc')}
           {card('steps.4.title', 'steps.4.desc')}
         </div>

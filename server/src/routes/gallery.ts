@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { type Ctx, requireAdmin } from '../ctx';
 import { cleanText } from '../auth';
+import { refuseOversize } from '../uploads';
 
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
@@ -99,6 +100,7 @@ export function galleryRoutes(app: FastifyInstance, ctx: Ctx) {
       // authorise BEFORE the (large) body is read
       onRequest: async (req, reply) => {
         if (!requireAdmin(ctx, req, reply)) return reply;
+        return refuseOversize(req, reply, MAX_UPLOAD_BYTES);
       },
     },
     async (req, reply) => {
@@ -127,21 +129,23 @@ export function galleryRoutes(app: FastifyInstance, ctx: Ctx) {
   );
 
   app.patch('/api/admin/gallery/:id', async (req, reply) => {
-    if (!requireAdmin(ctx, req, reply)) return;
+    if (!requireAdmin(ctx, req, reply)) return reply;
     const row = byId((req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Image not found.' });
     const b = (req.body ?? {}) as Record<string, unknown>;
     const sender = cleanText(b.sender, 20);
     const note = cleanText(b.note, 200);
     const date = b.date === undefined || b.date === null ? '' : b.date;
-    if (sender === null || note === null || typeof date !== 'string' || (date !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(date)))
+    // a real calendar day, not just the right shape (2026-02-30 and 2026-13-01 are refused)
+    const realDay = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+    if (sender === null || note === null || typeof date !== 'string' || (date !== '' && !realDay(date)))
       return reply.code(400).send({ error: 'invalid_caption', message: 'Caption: sender up to 20 characters, note up to 200, date YYYY-MM-DD.' });
     db.prepare('UPDATE gallery SET sender = ?, card_date = ?, note = ? WHERE id = ?').run(sender, date, note, row.id);
     return { image: publicImage(byId(row.id)!) };
   });
 
   app.delete('/api/admin/gallery/:id', async (req, reply) => {
-    if (!requireAdmin(ctx, req, reply)) return;
+    if (!requireAdmin(ctx, req, reply)) return reply;
     const row = byId((req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Image not found.' });
     db.prepare('DELETE FROM gallery WHERE id = ?').run(row.id);

@@ -14,3 +14,8 @@ export const chipStyle = (band: string, mode?: string): CSSProperties => ({
   ['--chip' as string]: bandColor(band),
   ...(mode ? { ['--mode-pat' as string]: modePattern(mode) } : {}),
 });
+/** Each mode of a block is its own equal stripe: the band colour with that mode's texture on top. */
+export const stripeStyle = (band: string, mode: string): CSSProperties => ({
+  ['--chip' as string]: bandColor(band),
+  ['--mode-pat' as string]: modePattern(mode),
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateConfig } from '../src/config';
-import { expandSlots, findConflict, mergeBlocks, parseUtc, windowBounds, type ExistingBooking } from '../src/bookingRules';
+import { expandSlots, findConflict, mergeBlocks, parseUtc, readModes, windowBounds, type ExistingBooking } from '../src/bookingRules';
 import { buildIcs } from '../src/ics';
 import { fmtRangeUtc } from '../src/format';
 
@@ -78,7 +78,7 @@ const ex = (o: Partial<ExistingBooking>): ExistingBooking => ({
   id: 1, station: 'YT26YOTA', userId: 1, userCallsign: 'YU1AAA', band: '20m', mode: 'SSB',
   slotStartMs: Date.parse('2026-12-10T10:00:00Z'), ...o,
 });
-const base = { station: 'YT26YOTA', band: '20m', mode: 'SSB', userId: 2, slots: [Date.parse('2026-12-10T10:00:00Z')] };
+const base = { station: 'YT26YOTA', band: '20m', modes: ['SSB'], userId: 2, slots: [Date.parse('2026-12-10T10:00:00Z')] };
 
 describe('conflicts', () => {
   it('same station+band+mode+slot conflicts', () => {
@@ -95,6 +95,49 @@ describe('conflicts', () => {
   });
   it('user cannot overlap self on same station other band', () => {
     expect(findConflict([ex({ userId: 2, band: '40m' })], base)?.code).toBe('conflict_self');
+  });
+});
+
+describe('several modes per booking', () => {
+  const t = (h: string) => Date.parse(`2026-12-10T${h}:00Z`);
+  const me = { ...base, userId: 1 };
+  it('the same user may hold more modes on the same station and band', () => {
+    expect(findConflict([ex({ mode: 'CW' })], { ...me, modes: ['SSB', 'FT8'] })).toBeNull();
+  });
+  it('but not the same mode again, nor another band or station at the same time', () => {
+    expect(findConflict([ex({ mode: 'CW' })], { ...me, modes: ['CW', 'FT8'] })?.code).toBe('conflict_slot');
+    expect(findConflict([ex({ mode: 'CW' })], { ...me, band: '40m', modes: ['FT8'] })?.code).toBe('conflict_self');
+    expect(findConflict([ex({ mode: 'CW' })], { ...me, station: 'YU26YOTA', modes: ['FT8'] })?.code).toBe('conflict_self');
+  });
+  it('lists every clashing mode and is all-or-nothing across modes', () => {
+    const r = findConflict([ex({ id: 1, mode: 'SSB' }), ex({ id: 2, mode: 'CW' }), ex({ id: 3, mode: 'FT8' })], { ...base, modes: ['CW', 'SSB', 'RTTY'] });
+    expect(r?.code).toBe('conflict_slot');
+    expect(r?.conflicts?.[0].modes.sort()).toEqual(['CW', 'SSB']);
+    expect(r?.message).toMatch(/on 20m (CW\+SSB|SSB\+CW) is already booked by YU1AAA/);
+  });
+  it('merges by user + station + band + SET of modes', () => {
+    const rows = [
+      ex({ id: 1, mode: 'SSB', slotStartMs: t('10:00') }), ex({ id: 2, mode: 'CW', slotStartMs: t('10:00') }),
+      ex({ id: 3, mode: 'CW', slotStartMs: t('10:30') }), ex({ id: 4, mode: 'SSB', slotStartMs: t('10:30') }),
+      ex({ id: 5, mode: 'SSB', slotStartMs: t('11:00') }),
+    ];
+    const m = mergeBlocks(rows);
+    expect(m.map((b) => [b.modes.join('+'), b.startMs, b.endMs, b.ids.length])).toEqual([['CW+SSB', t('10:00'), t('11:00'), 4], ['SSB', t('11:00'), t('11:30'), 1]]);
+  });
+  it('the feed has one event per merged span', () => {
+    const ics = buildIcs('YT26YOTA', 2026, mergeBlocks([ex({ id: 1, mode: 'CW', slotStartMs: t('10:00') }), ex({ id: 2, mode: 'FT8', slotStartMs: t('10:00') })]), t('09:00'));
+    expect(ics.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+    expect(ics).toContain('SUMMARY:YT26YOTA: YU1AAA 20m CW+FT8');
+  });
+  it('reads modes[] or a single mode, de-duplicates in config order, validates and caps', () => {
+    expect(readModes(cfg, { mode: 'CW' })).toEqual({ ok: true, modes: ['CW'] });
+    expect(readModes(cfg, { modes: ['CW', 'SSB', 'CW'] })).toEqual({ ok: true, modes: ['SSB', 'CW'] });
+    expect(readModes(cfg, { modes: [] })).toMatchObject({ ok: false });
+    expect(readModes(cfg, { modes: ['SSB', 'XXX'] })).toMatchObject({ ok: false });
+    expect(readModes(cfg, { modes: 'SSB' })).toMatchObject({ ok: false });
+    expect(readModes(cfg, {})).toMatchObject({ ok: false });
+    const many = validateConfig({ ...cfg, modes: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] });
+    expect(readModes(many, { modes: many.modes })).toMatchObject({ ok: false, error: { code: 'too_many_modes' } });
   });
 });
 

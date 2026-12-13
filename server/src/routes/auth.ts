@@ -21,7 +21,7 @@ import {
   verifyPassword,
 } from '../auth';
 import { LANGS, asLang, type Lang } from '../format';
-import { resetEmail, verificationEmail } from '../emails';
+import { loginCodeEmail, resetEmail, verificationEmail } from '../emails';
 
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 export const CODE_TTL_MS = 15 * 60 * 1000;
@@ -29,6 +29,38 @@ export const RESET_TTL_MS = 30 * 60 * 1000;
 export const RESEND_COOLDOWN_MS = 60 * 1000;
 export const MAX_CODE_ATTEMPTS = 5;
 export const PENDING_TTL_MS = 24 * 3600 * 1000;
+export const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
+/** A login challenge (and its resends) never lives longer than this. */
+export const LOGIN_CHALLENGE_MAX_MS = 30 * 60 * 1000;
+/** Binds a login challenge to the browser that started it (httpOnly, not readable by scripts). */
+export const LOGIN_COOKIE = 'yota_lc';
+/** Remembered browser: a random 256-bit token, 90 days, only its hash is stored. Never offered for the admin account. */
+export const TRUSTED_COOKIE = 'yota_td';
+export const TRUSTED_MS = 90 * 24 * 3600 * 1000;
+export const MAX_TRUSTED_DEVICES = 10;
+
+/** A coarse, harmless description of a browser ("Firefox on Windows") for the devices table. */
+export function uaLabel(ua: unknown): string {
+  const s = typeof ua === 'string' ? ua : '';
+  const browser = /Edg\//.test(s) ? 'Edge' : /OPR\/|Opera/.test(s) ? 'Opera' : /Firefox\//.test(s) ? 'Firefox' : /Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : 'Browser';
+  const os = /Windows/.test(s) ? 'Windows' : /Android/.test(s) ? 'Android' : /iPhone|iPad|iOS/.test(s) ? 'iOS' : /Mac OS X|Macintosh/.test(s) ? 'macOS' : /Linux/.test(s) ? 'Linux' : '';
+  return os ? `${browser} on ${os}` : browser;
+}
+
+interface ChallengeRow {
+  id: number;
+  user_id: number;
+  token_hash: string;
+  binder_hash: string;
+  code_hash: string;
+  email: string;
+  created_at: number;
+  code_sent_at: number;
+  expires_at: number;
+  attempts: number;
+}
+/** "m***@gmail.com": enough to recognise the mailbox, not enough to learn it. */
+const maskEmail = (e: string) => e.replace(/^(.).*(@.*)$/, '$1***$2');
 
 interface UserRow {
   id: number;
@@ -105,11 +137,39 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     reply.setCookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: ctx.secureCookie, path: '/', maxAge: SESSION_MS / 1000 });
   }
 
+  function setTrustedCookie(reply: FastifyReply, token: string) {
+    reply.setCookie(TRUSTED_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: ctx.secureCookie, path: '/', maxAge: TRUSTED_MS / 1000 });
+  }
+  function rememberBrowser(req: FastifyRequest, reply: FastifyReply, userId: number) {
+    const token = newToken();
+    const now = ctx.now();
+    db.transaction(() => {
+      db.prepare('INSERT INTO trusted_devices(user_id, token_hash, created_at, last_used_at, expires_at, label) VALUES (?,?,?,?,?,?)').run(
+        userId, hashToken(token, ctx.secret), now, now, now + TRUSTED_MS, uaLabel(req.headers['user-agent']),
+      );
+      db.prepare('DELETE FROM trusted_devices WHERE user_id = ? AND id NOT IN (SELECT id FROM trusted_devices WHERE user_id = ? ORDER BY id DESC LIMIT ?)').run(userId, userId, MAX_TRUSTED_DEVICES);
+    })();
+    setTrustedCookie(reply, token);
+  }
+  /** Is this browser remembered for THIS user? (a cookie of another user or an expired one never matches) */
+  function trustedBrowser(req: FastifyRequest, reply: FastifyReply, userId: number): boolean {
+    const token = req.cookies[TRUSTED_COOKIE];
+    if (typeof token !== 'string' || token.length < 20 || token.length > 200) return false;
+    const now = ctx.now();
+    const row = db.prepare('SELECT id FROM trusted_devices WHERE token_hash = ? AND user_id = ? AND expires_at > ?').get(hashToken(token, ctx.secret), userId, now) as { id: number } | undefined;
+    if (!row) return false;
+    db.prepare('UPDATE trusted_devices SET last_used_at = ?, expires_at = ? WHERE id = ?').run(now, now + TRUSTED_MS, row.id);
+    setTrustedCookie(reply, token); // slides the 90 days
+    return true;
+  }
+
   /** Unverified, never-legacy accounts older than 24h are removed; expired codes too. */
   function purgeStale() {
     const cutoff = new Date(ctx.now() - PENDING_TTL_MS).toISOString();
     db.prepare('DELETE FROM users WHERE legacy = 0 AND email_verified = 0 AND created_at < ?').run(cutoff);
     db.prepare('DELETE FROM email_codes WHERE expires_at < ?').run(ctx.now() - 3600 * 1000);
+    db.prepare('DELETE FROM login_challenges WHERE created_at < ?').run(ctx.now() - LOGIN_CHALLENGE_MAX_MS);
+    db.prepare('DELETE FROM trusted_devices WHERE expires_at < ?').run(ctx.now());
   }
 
   /**
@@ -145,6 +205,11 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const callsign = normalizeUsername(b.callsign, ctx.cfg.allowedPrefixes);
     if (!callsign) return badCallsign(reply, b.callsign);
     const isAdmin = callsign === ADMIN_USERNAME;
+    // a set-up admin account is "taken" like any other callsign: refused before anything is validated, mailed or staged
+    if (isAdmin) {
+      const set = byName(callsign);
+      if (set && (set.email_verified === 1 || set.legacy === 1)) return bad(reply, 409, 'callsign_taken', 'That callsign is already registered.');
+    }
     let email: string;
     if (isAdmin) {
       // any client-supplied address is ignored: the code only ever goes to ADMIN_EMAIL
@@ -291,8 +356,144 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
         resendAfter: RESEND_COOLDOWN_MS / 1000,
       });
     }
-    startSession(reply, row.id);
-    return { user: publicUser(row) };
+    // Legacy accounts without a verified address have nowhere to send a code: restricted password-only login until they add one.
+    if (row.email_verified === 0) {
+      startSession(reply, row.id);
+      return { user: publicUser(row) };
+    }
+    // a browser that already completed the emailed code skips it (never for the admin account)
+    if (row.callsign !== ADMIN_USERNAME && trustedBrowser(req, reply, row.id)) {
+      startSession(reply, row.id);
+      return { user: publicUser(row) };
+    }
+    const address = mailAddressOf(row);
+    if (!address) return bad(reply, 403, 'admin_disabled', 'The admin account needs ADMIN_EMAIL to be configured on the server.');
+    return sendLoginCode(req, reply, row, address, uiLang(b.lang));
+  });
+
+  /**
+   * Caps for login mails. Order matters: the global daily guard first (so a flood can never use up the mailbox quota that
+   * verification and reset mails need), then per account, per IP and per address. Returns the reply when refused.
+   */
+  function loginMailGate(req: FastifyRequest, reply: FastifyReply, row: UserRow, address: string) {
+    const day = limiters.loginMailDay.blockedFor('all');
+    if (day)
+      return reply
+        .code(503)
+        .header('Retry-After', String(day))
+        .send({ error: 'login_mail_busy', message: 'Too many sign-in emails were sent today. Try again later.', retryAfter: day });
+    const wait = Math.max(
+      limiters.loginMailAccount.blockedFor(row.callsign),
+      limiters.loginMailIp.blockedFor(req.ip),
+      limiters.loginMailAddress.blockedFor(address),
+    );
+    if (wait) return tooMany(reply, wait);
+    limiters.loginMailAccount.hit(row.callsign);
+    limiters.loginMailIp.hit(req.ip);
+    limiters.loginMailAddress.hit(address);
+    limiters.loginMailDay.hit('all');
+    return null;
+  }
+  /** The language the visitor has selected in the UI right now (validated), else the account's. */
+  const uiLang = (v: unknown): Lang | null => (LANGS.includes(v as Lang) ? (v as Lang) : null);
+  function mailLoginCode(row: UserRow, address: string, code: string, chosen: Lang | null) {
+    const lang = chosen ?? asLang(row.lang);
+    ctx.mailer.enqueue(
+      loginCodeEmail(address, { callsign: row.callsign, firstName: row.first_name }, code, LOGIN_CODE_TTL_MS / 60000, `${ctx.publicUrl.replace(/\/+$/, '')}/login?forgot=1`, lang, ctx.publicUrl),
+    );
+  }
+
+  /** After a correct password: create a challenge, mail the code, hand the browser its token. No session yet. */
+  function sendLoginCode(req: FastifyRequest, reply: FastifyReply, row: UserRow, address: string, chosen: Lang | null) {
+    const refused = loginMailGate(req, reply, row, address);
+    if (refused) return refused;
+    const token = newToken();
+    const binder = newToken();
+    const code = newCode();
+    const tokenHash = hashToken(token, ctx.secret);
+    const now = ctx.now();
+    db.transaction(() => {
+      db.prepare(
+        'INSERT INTO login_challenges(user_id, token_hash, binder_hash, code_hash, email, created_at, code_sent_at, expires_at, attempts) VALUES (?,?,?,?,?,?,?,?,0)',
+      ).run(row.id, tokenHash, hashToken(binder, ctx.secret), hashCode(code, row.id, `login:${tokenHash}`, ctx.secret), address, now, now, now + LOGIN_CODE_TTL_MS);
+      // a few parallel sign-ins (phone + computer) are fine; older ones are dropped
+      db.prepare('DELETE FROM login_challenges WHERE user_id = ? AND id NOT IN (SELECT id FROM login_challenges WHERE user_id = ? ORDER BY id DESC LIMIT 3)').run(row.id, row.id);
+    })();
+    reply.setCookie(LOGIN_COOKIE, binder, { httpOnly: true, sameSite: 'strict', secure: ctx.secureCookie, path: '/api/auth/login', maxAge: LOGIN_CHALLENGE_MAX_MS / 1000 });
+    mailLoginCode(row, address, code, chosen);
+    return reply.send({
+      needsCode: true,
+      challenge: token,
+      email: row.callsign === ADMIN_USERNAME ? '' : maskEmail(address),
+      resendAfter: RESEND_COOLDOWN_MS / 1000,
+      codeMinutes: LOGIN_CODE_TTL_MS / 60000,
+    });
+  }
+
+  /** The challenge of this browser (token from the page + binder cookie), or null. A wrong token never touches any counter. */
+  function challengeOf(req: FastifyRequest, token: unknown): ChallengeRow | null {
+    if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
+    const row = db.prepare('SELECT * FROM login_challenges WHERE token_hash = ?').get(hashToken(token, ctx.secret)) as ChallengeRow | undefined;
+    const binder = req.cookies[LOGIN_COOKIE];
+    if (!row || !binder || !safeEqualHex(hashToken(binder, ctx.secret), row.binder_hash)) return null;
+    return row;
+  }
+
+  app.post('/api/auth/login/verify', async (req, reply) => {
+    const ipWait = limiters.authIp.hit(req.ip);
+    if (ipWait) return tooMany(reply, ipWait);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const code = typeof b.code === 'string' ? b.code.replace(/\s/g, '') : '';
+    const row = challengeOf(req, b.challenge);
+    if (!row) return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
+    if (!/^\d{6}$/.test(code)) return bad(reply, 400, 'invalid_code', 'That code is not correct.', { attemptsLeft: Math.max(0, MAX_CODE_ATTEMPTS - row.attempts) });
+    const now = ctx.now();
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) as UserRow | undefined;
+    if (!user || row.created_at + LOGIN_CHALLENGE_MAX_MS <= now || mailAddressOf(user) !== row.email) {
+      db.prepare('DELETE FROM login_challenges WHERE id = ?').run(row.id);
+      return bad(reply, 400, 'code_expired', 'That code has expired. Sign in again.');
+    }
+    // only the code is stale: the challenge stays so a new code can be requested (resend) within the 30 minute cap
+    if (row.expires_at <= now) return bad(reply, 400, 'code_expired', 'That code has expired. Ask for a new code.');
+    if (row.attempts >= MAX_CODE_ATTEMPTS) return bad(reply, 400, 'code_locked', 'Too many wrong attempts. Sign in again.');
+    if (!safeEqualHex(hashCode(code, user.id, `login:${row.token_hash}`, ctx.secret), row.code_hash)) {
+      db.prepare('UPDATE login_challenges SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+      const left = MAX_CODE_ATTEMPTS - row.attempts - 1;
+      if (left <= 0) return bad(reply, 400, 'code_locked', 'Too many wrong attempts. Sign in again.');
+      return bad(reply, 400, 'invalid_code', 'That code is not correct.', { attemptsLeft: left });
+    }
+    // single use: whoever deletes the row first wins; a parallel or replayed request finds nothing
+    if (db.prepare('DELETE FROM login_challenges WHERE id = ?').run(row.id).changes !== 1)
+      return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
+    db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(user.id);
+    reply.clearCookie(LOGIN_COOKIE, { path: '/api/auth/login' });
+    startSession(reply, user.id);
+    if (user.callsign !== ADMIN_USERNAME) rememberBrowser(req, reply, user.id);
+    return { user: publicUser(user) };
+  });
+
+  // A fresh code for the same challenge, at most once a minute (and within the mail caps).
+  app.post('/api/auth/login/resend', async (req, reply) => {
+    const ipWait = limiters.authIp.hit(req.ip);
+    if (ipWait) return tooMany(reply, ipWait);
+    const row = challengeOf(req, (req.body as { challenge?: unknown } | null)?.challenge);
+    if (!row) return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
+    const now = ctx.now();
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) as UserRow | undefined;
+    if (!user || row.created_at + LOGIN_CHALLENGE_MAX_MS <= now || mailAddressOf(user) !== row.email) {
+      db.prepare('DELETE FROM login_challenges WHERE id = ?').run(row.id);
+      return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
+    }
+    const cooling = row.code_sent_at + RESEND_COOLDOWN_MS - now;
+    if (cooling > 0) return { ok: true, sent: false, resendAfter: Math.ceil(cooling / 1000) };
+    const refused = loginMailGate(req, reply, user, row.email);
+    if (refused) return refused;
+    const code = newCode();
+    db.prepare('UPDATE login_challenges SET code_hash = ?, code_sent_at = ?, expires_at = ?, attempts = 0 WHERE id = ?').run(
+      hashCode(code, user.id, `login:${row.token_hash}`, ctx.secret), now, Math.min(now + LOGIN_CODE_TTL_MS, row.created_at + LOGIN_CHALLENGE_MAX_MS), row.id,
+    );
+    mailLoginCode(user, row.email, code, uiLang((req.body as { lang?: unknown } | null)?.lang));
+    return { ok: true, sent: true, resendAfter: RESEND_COOLDOWN_MS / 1000 };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
@@ -359,6 +560,8 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
       db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(hashPassword(b.password as string), user.id);
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
       db.prepare('DELETE FROM email_codes WHERE user_id = ?').run(user.id);
+      db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(user.id);
+      db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(user.id);
     })();
     return { ok: true };
   });
@@ -367,7 +570,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/me/password', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const key = String(u.id);
     const wait = limiters.pwChange.blockedFor(key);
@@ -384,6 +587,8 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     db.transaction(() => {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(b.next as string), u.id);
       db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(u.id, keep);
+      db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(u.id);
+      db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(u.id);
     })();
     return { ok: true };
   });
@@ -391,7 +596,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   // Legacy accounts (no verified email): add an email and get a code.
   app.post('/api/me/email', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     if (u.emailVerified || u.role === 'admin') return bad(reply, 409, 'email_already_verified', 'Your email is already verified.');
     const email = normalizeEmail((req.body as { email?: unknown } | null)?.email);
     if (!email) return bad(reply, 400, 'invalid_email', 'Invalid email address.');
@@ -407,7 +612,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/me/name', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     if (u.role === 'admin') return bad(reply, 403, 'forbidden', 'The admin account has no name.');
     const names = readNames((req.body ?? {}) as Record<string, unknown>);
     if ('error' in names) return bad(reply, 400, names.error, names.message);
@@ -415,9 +620,23 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     return { ok: true, firstName: names.first, lastName: names.last };
   });
 
+  /** "Sign out of all devices": every session and every remembered browser of this account, this one included. */
+  app.post('/api/me/sign-out-everywhere', async (req, reply) => {
+    const u = currentUser(ctx, req);
+    if (!u) return bad(reply, 401, 'unauthorized', 'Please log in.');
+    db.transaction(() => {
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+      db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(u.id);
+      db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(u.id);
+    })();
+    reply.clearCookie(COOKIE, { path: '/' });
+    reply.clearCookie(TRUSTED_COOKIE, { path: '/' });
+    return { ok: true };
+  });
+
   app.post('/api/me/lang', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     const lang = (req.body as { lang?: unknown } | null)?.lang;
     if (!LANGS.includes(lang as Lang)) return bad(reply, 400, 'invalid_lang', 'Unsupported language.');
     db.prepare('UPDATE users SET lang = ? WHERE id = ?').run(lang as Lang, u.id);

@@ -42,12 +42,12 @@ export function buildIcs(station: string, year: number, blocks: Block[], nowMs: 
   for (const b of blocks) {
     lines.push(
       'BEGIN:VEVENT',
-      `UID:${station}-${b.userCallsign}-${b.band}-${b.mode}-${stamp(b.startMs)}@yota-serbia`,
+      `UID:${station}-${b.userCallsign}-${b.band}-${b.modes.join('+')}-${stamp(b.startMs)}@yota-serbia`,
       `DTSTAMP:${stamp(nowMs)}`,
       `DTSTART:${stamp(b.startMs)}`,
       `DTEND:${stamp(b.endMs)}`,
-      `SUMMARY:${esc(`${station}: ${b.userCallsign} ${b.band} ${b.mode}`)}`,
-      `DESCRIPTION:${esc(`Operator ${b.userCallsign} on ${station}, ${b.band} ${b.mode}. Times are UTC.${b.note ? ` Note: ${b.note}` : ''}`)}`,
+      `SUMMARY:${esc(`${station}: ${b.userCallsign} ${b.band} ${b.modes.join('+')}`)}`,
+      `DESCRIPTION:${esc(`Operator ${b.userCallsign} on ${station}, ${b.band} ${b.modes.join(', ')}. Times are UTC.${b.note ? ` Note: ${b.note}` : ''}`)}`,
       'END:VEVENT',
     );
   }

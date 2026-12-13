@@ -6,7 +6,10 @@ The site schedules operating time on the shared Serbian YOTA callsigns during De
 
 1. Choose **Sign up** and enter your callsign, first and last name, email address and a password (at least 8 characters, not a common one).
 2. Enter the 6-digit code sent to your email. It is valid for 15 minutes; you can ask for a new one after 60 seconds.
-3. If you forget your password, use **Forgot password** to get a link that is valid for 30 minutes.
+3. **Every time you log in**, after your password the site emails you a fresh 6-digit security code (valid 10 minutes; you can ask for another after 60 seconds). Enter it to finish logging in. This keeps bots out. If you get a login code you did not ask for, someone knows your password: change it with **Forgot password**.
+4. If you forget your password, use **Forgot password** to get a link that is valid for 30 minutes.
+
+The sending mailbox has a daily limit (Gmail: about 500 messages), so very busy days may delay mail; if login codes are paused for the day you will see a "try again later" message.
 
 Your name is visible only to you and the administrator. The public calendar shows only your callsign.
 
@@ -14,17 +17,25 @@ Your name is visible only to you and the administrator. The public calendar show
 
 - Open the calendar and pick the callsign tab (YT or YU).
 - Tap the first and then the last 30-minute slot, or drag with the mouse. On a touch screen you can also press, hold and drag.
-- Choose band and mode, then confirm. You get a confirmation email.
+- Choose one band and **one or more modes** (tick several to use e.g. CW and FT8 in the same time), then confirm. You get a confirmation email.
+- A block with several modes is drawn as equal stripes, one per mode, and its label lists the band and every mode.
 
 **Rules**
 
 - Bookings run from 1 December 00:00 UTC to 31 December 23:59 UTC, in 30-minute blocks.
-- A booking is refused only if the same callsign, band **and** mode are already taken at that time.
-- You cannot book two things at the same time yourself.
+- A booking is refused only if the same callsign, band **and** mode are already taken at that time; the message names the modes that clash and nothing is booked.
+- You may hold several modes on the same callsign and band at once, but you cannot book a different band or callsign at the same time yourself.
+- Starting within 12 hours: you may book it, but you cannot cancel those blocks yourself. After each session, send your log within 48 hours.
 
 ## UTC and local time
 
 Radio amateurs use UTC. In December, Serbia is UTC+1: 18:00 UTC is 19:00 in Serbia. Switch between **UTC** and **Local** in the header; "Local" means the time zone of your device. Bookings are always stored in UTC.
+
+## Logging in, remembered browsers and cookies
+
+Every login first asks for the password and then for a 6-digit code sent to your email (valid 10 minutes). After you enter the code once, the site remembers that browser for 90 days and does not ask again there; a new browser or device always gets the code. The administrator account is always asked. Changing or resetting your password, or a ban, forgets all remembered browsers. **My slots > Sign out of all devices** does the same on request. On a shared or public computer use a private window.
+
+The site sets only strictly necessary cookies, no tracking and no advertising: `yota_sid` (login session, 30 days), `yota_lc` (code step, 10 minutes), `yota_td` (remembered browser, 90 days) and `yota_prefs` (your settings: language, theme, time display and last choices; 365 days, written only when you change a setting). A one-time notice explains this; the footer link **Cookies** reopens it.
 
 ## Cancel or shorten
 
@@ -43,6 +54,10 @@ A "session" is your back-to-back blocks on one callsign.
 
 ## Other features
 
-- **Calendar feeds:** subscribe to a callsign's `.ics` feed from the home page or My slots to see the schedule in your calendar app.
+- **Calendar feeds:** subscribe to a callsign's live feed from the home page, the calendar page or My slots (copy the address, open it in your calendar app, or add it to Google Calendar). The feed stays up to date by itself as people book and cancel; there is no download button on purpose, because a downloaded copy would go stale.
 - **Gallery:** received QSL cards.
 - **Language and theme:** Serbian, Hungarian or English, and light, dark or system theme, in the header.
+
+## Times and clocks
+
+The clock in the header follows the site's server, not your device. If your device clock is more than 2 minutes off you will see a notice; bookings are still checked against the server. The booking period ends on 1 Jan at 00:00 UTC (the last block is 23:30-00:00 UTC on 31 Dec). If a code has expired while you were waiting, press "Send a new code" on the same screen. If you reload the page during sign-up confirmation or during the code step, you stay on that step.

@@ -1,4 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer';
+import { normalizeEmail } from './auth';
 
 export interface MailMessage {
   to: string;
@@ -102,8 +103,33 @@ export interface MailEnv {
   MAIL_FROM?: string;
 }
 
+/**
+ * MAIL_FROM must contain a real address ("Name <addr@host>" or just "addr@host"). Docker Compose env files, systemd and
+ * Node each treat quotes a little differently, so stray surrounding quotes are removed. Without a valid address the
+ * sender falls back to SMTP_USER (keeping the display name) and a warning says so, because most mail servers reject a
+ * "From" without an address and every message would silently be lost.
+ */
+export function resolveFrom(rawFrom: string | undefined, smtpUser: string | undefined): { from: string | null; warning: string | null } {
+  const unquote = (s: string) => s.trim().replace(/^(["'])(.*)\1$/s, '$2').trim();
+  const raw = unquote(rawFrom ?? '');
+  if (!raw) return { from: null, warning: null };
+  const angle = /^(.*)<([^<>]*)>\s*$/s.exec(raw);
+  const address = normalizeEmail(angle ? angle[2] : raw);
+  const name = (angle ? angle[1] : address ? '' : raw).replace(/["<>\r\n]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (address) return { from: name ? `${name} <${address}>` : address, warning: null };
+  const user = normalizeEmail(smtpUser ?? '');
+  if (user)
+    return {
+      from: name ? `${name} <${user}>` : user,
+      warning: 'MAIL_FROM does not contain an email address: using SMTP_USER as the sender address. Set MAIL_FROM to: Name <address@example.org>',
+    };
+  return { from: null, warning: 'MAIL_FROM does not contain an email address and SMTP_USER is not an address either: mail may be rejected.' };
+}
+
 export interface ResolvedMail {
   settings: MailSettings;
+  /** Non-fatal configuration notes to print at start-up. */
+  notes: string[];
   /** dev outbox HTTP endpoint allowed: only with MAIL_DEV=true AND NODE_ENV != production */
   devOutbox: boolean;
   warning: string | null;
@@ -114,7 +140,9 @@ export function resolveMail(env: MailEnv): ResolvedMail {
   const production = env.NODE_ENV === 'production';
   const mailDev = env.MAIL_DEV === 'true';
   const smtpOk = !!(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
-  const from = env.MAIL_FROM || env.SMTP_USER || 'YOTA Serbia <no-reply@localhost>';
+  const resolved = resolveFrom(env.MAIL_FROM, env.SMTP_USER);
+  const from = resolved.from || env.SMTP_USER || 'YOTA Serbia <no-reply@localhost>';
+  const notes = resolved.warning ? [resolved.warning] : [];
   if (smtpOk && !mailDev) {
     return {
       settings: {
@@ -129,6 +157,7 @@ export function resolveMail(env: MailEnv): ResolvedMail {
         },
       },
       devOutbox: false,
+      notes,
       warning: null,
     };
   }
@@ -140,6 +169,7 @@ export function resolveMail(env: MailEnv): ResolvedMail {
   }
   return {
     settings: { mode: 'dev', from },
+    notes,
     devOutbox: mailDev && !production,
     warning: production
       ? 'MAIL_DEV=true in PRODUCTION: emails (including verification codes) are only printed to the server log and NOT delivered.'

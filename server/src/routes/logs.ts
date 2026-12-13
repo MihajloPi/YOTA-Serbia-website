@@ -12,6 +12,7 @@ import { toIso } from '../bookingRules';
 import { cleanText } from '../auth';
 import { logNotificationEmail } from '../emails';
 import { asLang } from '../format';
+import { refuseOversize } from '../uploads';
 
 export const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const EXTENSIONS = ['adi', 'adif', 'log', 'cbr'];
@@ -79,11 +80,12 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
     const u = requireVerified(ctx, req, reply);
     if (!u) return reply;
     if (u.role === 'admin') return reply.code(403).send({ error: 'forbidden', message: 'The administrator does not send logs.' });
+    return refuseOversize(req, reply, MAX_LOG_BYTES);
   }
 
   app.post('/api/logs', { bodyLimit: MAX_LOG_BYTES, config: { rawUpload: true }, onRequest: uploader }, async (req, reply) => {
     const u = requireVerified(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     const q = req.query as Record<string, string | undefined>;
     const station = String(q.station ?? '').toUpperCase();
     if (!cfg.callsigns.includes(station)) return reply.code(400).send({ error: 'invalid_station', message: 'Unknown station callsign.' });
@@ -131,7 +133,7 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
   // the log rule's current state for the logged-in operator
   app.get('/api/my/log-status', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     settleLogs(ctx, u.id);
     const pending = db
       .prepare("SELECT station_callsign AS station, start_ms, end_ms, deadline_ms FROM operating_sessions WHERE user_id = ? AND status = 'open' AND event_year = ? ORDER BY end_ms")
@@ -146,18 +148,18 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/my/logs', async (req, reply) => {
     const u = requireVerified(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     return { logs: (db.prepare(`${SELECT} WHERE l.user_id = ? ORDER BY l.id DESC`).all(u.id) as Row[]).map(publicLog) };
   });
 
   app.get('/api/admin/logs', async (req, reply) => {
-    if (!requireAdmin(ctx, req, reply)) return;
+    if (!requireAdmin(ctx, req, reply)) return reply;
     // names are added for the admin only
     return { logs: (db.prepare(`${SELECT} ORDER BY l.id DESC`).all() as Row[]).map((r) => ({ ...publicLog(r), firstName: r.first_name, lastName: r.last_name })) };
   });
 
   app.get('/api/admin/logs/:id/file', async (req, reply) => {
-    if (!requireAdmin(ctx, req, reply)) return;
+    if (!requireAdmin(ctx, req, reply)) return reply;
     const row = byId((req.params as { id: string }).id);
     const data = row ? await readFile(join(ctx.logDir, row.file)).catch(() => null) : null;
     if (!row || !data) return reply.code(404).send({ error: 'not_found', message: 'Log not found.' });
@@ -169,7 +171,7 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.patch('/api/admin/logs/:id', async (req, reply) => {
-    if (!requireAdmin(ctx, req, reply)) return;
+    if (!requireAdmin(ctx, req, reply)) return reply;
     const row = byId((req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Log not found.' });
     const forwarded = (req.body as { forwarded?: unknown } | null)?.forwarded;
@@ -179,7 +181,7 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
   });
 
   app.delete('/api/admin/logs/:id', async (req, reply) => {
-    if (!requireAdmin(ctx, req, reply)) return;
+    if (!requireAdmin(ctx, req, reply)) return reply;
     const row = byId((req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Log not found.' });
     db.prepare('DELETE FROM logs WHERE id = ?').run(row.id);

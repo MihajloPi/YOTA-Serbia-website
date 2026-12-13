@@ -10,6 +10,7 @@ import {
   findConflict,
   parseUtc,
   toIso,
+  readModes,
   validateChoice,
 } from '../bookingRules';
 
@@ -57,7 +58,8 @@ export type PublicBooking = ReturnType<typeof publicBooking>;
 export interface NewBooking {
   station: string;
   band: string;
-  mode: string;
+  /** One or more modes: the booking is slots x modes rows. */
+  modes: string[];
   userId: number;
   userCallsign: string;
   slots: number[];
@@ -91,22 +93,24 @@ export function writeBooking(ctx: Ctx, n: NewBooking, replaceIds: number[] = [])
          AND (b.station_callsign = ? OR b.user_id = ?)`,
       )
       .all(cfg.year, toIso(first), toIso(last), n.station, n.userId) as Row[];
-    const conflict = findConflict(rows.map(toExisting), n);
+    const conflict = findConflict(rows.map(toExisting), { station: n.station, band: n.band, modes: n.modes, userId: n.userId, slots: n.slots, modeOrder: ctx.cfg.modes });
     if (conflict) throw new Conflict(conflict); // rolls the deletes back too
     const insert = db.prepare(
       'INSERT INTO bookings(event_year, station_callsign, user_id, band, mode, slot_start_utc, created_at, note, by_admin) VALUES (?,?,?,?,?,?,?,?,?)',
     );
-    return n.slots.map((s) =>
-      publicBooking({
-        id: Number(insert.run(cfg.year, n.station, n.userId, n.band, n.mode, toIso(s), createdAt, n.note, n.byAdmin ? 1 : 0).lastInsertRowid),
-        station: n.station,
-        userId: n.userId,
-        userCallsign: n.userCallsign,
-        band: n.band,
-        mode: n.mode,
-        slotStartMs: s,
-        note: n.note,
-      }),
+    return n.slots.flatMap((s) =>
+      n.modes.map((mode) =>
+        publicBooking({
+          id: Number(insert.run(cfg.year, n.station, n.userId, n.band, mode, toIso(s), createdAt, n.note, n.byAdmin ? 1 : 0).lastInsertRowid),
+          station: n.station,
+          userId: n.userId,
+          userCallsign: n.userCallsign,
+          band: n.band,
+          mode,
+          slotStartMs: s,
+          note: n.note,
+        }),
+      ),
     );
   });
   try {
@@ -136,6 +140,8 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     const q = req.query as Record<string, string | undefined>;
     const params: unknown[] = [cfg.year];
     let sql = `${SELECT} WHERE b.event_year = ?`;
+    if (q.station !== undefined && (typeof q.station !== 'string' || q.station.length > 20))
+      return reply.code(400).send({ error: 'invalid_station', message: 'station must be a single callsign.' });
     if (q.station) {
       sql += ' AND b.station_callsign = ?';
       params.push(q.station.toUpperCase());
@@ -159,7 +165,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/my/bookings', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     const rows = db
       .prepare(`${SELECT} WHERE b.event_year = ? AND b.user_id = ? ORDER BY b.slot_start_utc`)
       .all(cfg.year, u.id) as Row[];
@@ -168,7 +174,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/bookings', async (req, reply) => {
     const u = requireVerified(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     // the admin account is not a station operator; it books FOR operators via /api/admin/bookings
     if (u.role === 'admin')
       return reply.code(403).send({ error: 'admin_cannot_book', message: 'The admin account does not operate. Create a booking for an operator instead.' });
@@ -177,15 +183,17 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!u.firstName || !u.lastName)
       return reply.code(403).send({ error: 'name_required', message: 'Add your first and last name before booking.' });
     const b = (req.body ?? {}) as Record<string, unknown>;
-    const choiceErr = validateChoice(cfg, b.station, b.band, b.mode);
+    const choiceErr = validateChoice(cfg, b.station, b.band);
     if (choiceErr) return reply.code(choiceErr.status).send({ error: choiceErr.code, ...choiceErr });
+    const rm = readModes(cfg, b);
+    if (!rm.ok) return reply.code(rm.error.status).send({ error: rm.error.code, ...rm.error });
     const station = (b.station as string).toUpperCase();
     const band = b.band as string;
-    const mode = b.mode as string;
+    const modes = rm.modes;
     const sl = expandSlots(cfg, b.start, b.end, ctx.now(), false);
     if (!sl.ok) return reply.code(sl.error.status).send({ error: sl.error.code, ...sl.error });
 
-    const res = writeBooking(ctx, { station, band, mode, userId: u.id, userCallsign: u.callsign, slots: sl.slots, note: '' });
+    const res = writeBooking(ctx, { station, band, modes, userId: u.id, userCallsign: u.callsign, slots: sl.slots, note: '' });
     if ('conflict' in res) return reply.code(res.conflict.status).send({ error: res.conflict.code, ...res.conflict });
     ctx.hub.broadcast({ type: 'booking.created', bookings: res.created });
     // Confirmation email: fire-and-forget, can never fail or delay the booking.
@@ -194,7 +202,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
         ctx.mailer.enqueue(
           bookingEmail(
             u.email,
-            { callsign: u.callsign, firstName: u.firstName, station, band, mode, startMs: sl.slots[0], endMs: sl.slots[sl.slots.length - 1] + SLOT_MS, lockHours: cfg.cancelLockHours },
+            { callsign: u.callsign, firstName: u.firstName, station, band, modes, startMs: sl.slots[0], endMs: sl.slots[sl.slots.length - 1] + SLOT_MS, lockHours: cfg.cancelLockHours, nowMs: ctx.now() },
             `${ctx.publicUrl.replace(/\/+$/, '')}/my-slots`,
             u.lang,
             ctx.publicUrl,
@@ -213,13 +221,11 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
           .prepare(`${SELECT} WHERE b.id IN (${ids.map(() => '?').join(',')})`)
           .all(...ids) as Row[])
       : [];
-    if (rows.length !== new Set(ids).size) return { status: 404, error: 'not_found', message: 'Booking not found.' };
+    // one answer for "does not exist" and "not yours", whatever the order, so ids cannot be probed
+    const missing = { status: 404, error: 'not_found', message: 'Booking not found.' };
+    if (rows.length !== new Set(ids).size) return missing;
     const now = ctx.now();
-    for (const r of rows) {
-      if (u.role !== 'admin') {
-        if (r.user_id !== u.id) return { status: 403, error: 'forbidden', message: 'You can only cancel your own bookings.' };
-      }
-    }
+    if (u.role !== 'admin' && rows.some((r) => r.user_id !== u.id)) return missing;
     // per block and all-or-nothing: one locked block in the selection cancels nothing
     if (u.role !== 'admin') {
       const locked = rows.filter((r) => cancelLocked(Date.parse(r.slot_start_utc), now, cfg.cancelLockHours)).map((r) => r.id);
@@ -231,18 +237,24 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
           lockedIds: locked,
         };
     }
+    // a slot is cancelled as a whole: every mode row of the same operator + station + slot goes with it, so the API
+    // can never leave a slot half booked
+    const sameSlot = db.prepare('SELECT id FROM bookings WHERE event_year = ? AND user_id = ? AND station_callsign = ? AND slot_start_utc = ?');
+    const all = new Set<number>(rows.map((r) => r.id));
+    for (const r of rows) for (const x of sameSlot.all(cfg.year, r.user_id, r.station_callsign, r.slot_start_utc) as { id: number }[]) all.add(x.id);
+    const gone = [...all];
     db.transaction(() => {
       const del = db.prepare('DELETE FROM bookings WHERE id = ?');
-      for (const r of rows) del.run(r.id);
+      for (const id of gone) del.run(id);
     })();
     const stations = [...new Set(rows.map((r) => r.station_callsign))];
-    ctx.hub.broadcast({ type: 'booking.deleted', ids: rows.map((r) => r.id), stations });
-    return { status: 200, ids: rows.map((r) => r.id) };
+    ctx.hub.broadcast({ type: 'booking.deleted', ids: gone, stations });
+    return { status: 200, ids: gone };
   }
 
   app.delete('/api/bookings/:id', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     const id = Number((req.params as { id: string }).id);
     if (!Number.isInteger(id)) return reply.code(400).send({ error: 'invalid_id', message: 'Bad id.' });
     const r = cancel([id], u);
@@ -251,9 +263,9 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.post('/api/bookings/cancel', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
-    if (!u) return;
+    if (!u) return reply;
     const ids = (req.body as { ids?: unknown } | null)?.ids;
-    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1500 || !ids.every((i) => Number.isInteger(i)))
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 8000 || !ids.every((i) => Number.isInteger(i)))
       return reply.code(400).send({ error: 'invalid_ids', message: 'ids must be a non-empty array of integers.' });
     const r = cancel(ids as number[], u);
     return reply.code(r.status).send(r);

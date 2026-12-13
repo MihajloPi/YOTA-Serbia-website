@@ -3,6 +3,7 @@ import { en, type Key } from './en';
 import { srLatn } from './sr-latn';
 import { hu } from './hu';
 import { setLocale } from '../lib/time';
+import { readPrefs, savePrefs } from '../lib/prefs';
 
 /**
  * Lightweight i18n. Dictionaries live in ./en.ts and ./sr-latn.ts (NOT in the theme folder).
@@ -44,11 +45,11 @@ export function useI18n(): I18n {
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<Lang>(() => detectLang(localStorage.getItem(STORAGE_KEY)));
+  const [lang, setLangState] = useState<Lang>(() => detectLang(readPrefs().lang ?? localStorage.getItem(STORAGE_KEY)));
   const info = LANGUAGES.find((l) => l.code === lang)!;
   setLocale(info.locale); // synchronous so date helpers used during this render already use it
   useEffect(() => { document.documentElement.lang = lang; }, [lang]);
-  const setLang = useCallback((l: Lang) => { localStorage.setItem(STORAGE_KEY, l); setLangState(l); }, []);
+  const setLang = useCallback((l: Lang) => { localStorage.setItem(STORAGE_KEY, l); savePrefs({ lang: l }); setLangState(l); }, []);
   const value = useMemo<I18n>(() => {
     const dict = info.dict as Record<string, string>;
     const fallback = en as Record<string, string>;

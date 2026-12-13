@@ -37,6 +37,12 @@ const GREET: Record<Lang, (r: Recipient) => string> = {
   en: (r) => `Hi ${who(r)},`,
 };
 
+/** "Mode" in the singular or plural, depending on how many modes the booking holds. */
+const MODE_LABEL: Record<Lang, [string, string]> = { 'sr-Latn': ['Mod', 'Modovi'], hu: ['Üzemmód', 'Üzemmódok'], en: ['Mode', 'Modes'] };
+
+/** Label for the same time in Serbian local time (the server does not know the reader's own time zone). */
+const SERBIA: Record<Lang, string> = { 'sr-Latn': 'Vreme u Srbiji', hu: 'Szerbiai idő szerint', en: 'Serbian time' };
+
 /** The log rule as told in emails (the website has the same wording in i18n 'log.rule'). */
 const LOG_RULE: Record<Lang, string> = {
   'sr-Latn': 'Pošalji dnevnik u roku od 48 sati od kraja svog termina. Podsetićemo te imejlom. Ako rok propustiš tri termina zaredom, rezervacije za tvoj nalog se pauziraju.',
@@ -48,8 +54,8 @@ export function verificationEmail(to: string, operator: Recipient, code: string,
   const t = {
     'sr-Latn': {
       subject: `Kod za potvrdu YOTA naloga: ${code}`,
-      intro: 'Dobrodošao u YOTA decembar! Tvoj šestocifreni kod za potvrdu registracije je:',
-      outro: 'Unesi ovaj kod na sajtu kako bi aktivirao nalog i rezervisao svoje termine u etru. Kod važi 15 minuta. Ako se nisi registrovao, ignoriši ovu poruku.',
+      intro: 'Dobro došli u YOTA decembar! Tvoj šestocifreni kod za potvrdu registracije je:',
+      outro: 'Unesi ovaj kod na sajtu da aktiviraš nalog i rezervišeš svoje termine u etru. Kod važi 15 minuta. Ako se ova registracija ne tiče tebe, ignoriši ovu poruku.',
     },
     hu: {
       subject: `YOTA fiók megerősítő kódod: ${code}`,
@@ -62,6 +68,22 @@ export function verificationEmail(to: string, operator: Recipient, code: string,
       outro: 'Enter this code on the website to activate your account and book your operating blocks. The code is valid for 15 minutes. If you did not register, ignore this email.',
     },
   }[lang];
+  if (typeof operator !== 'string' && operator.callsign === 'admin') {
+    // the site owner setting up the administrator account: clearly not a normal welcome mail
+    const a = {
+      'sr-Latn': { subject: `ADMIN nalog: kod za postavljanje: ${code}`, intro: 'Neko postavlja ADMINISTRATORSKI nalog na sajtu YOTA. Kod za postavljanje admin naloga je:', outro: 'Unesi ga u istom pregledaču u kome si se registrovao. Kod važi 15 minuta. Ako to nisi ti, ne unosi kod; registruj se sam što pre.' },
+      hu: { subject: `ADMIN fiók beállítási kód: ${code}`, intro: 'Valaki a YOTA oldal ADMINISZTRÁTORI fiókját állítja be. Az admin fiók beállítási kódja:', outro: 'Ugyanabban a böngészőben írd be, ahol regisztráltál. A kód 15 percig érvényes. Ha nem te voltál, ne add meg a kódot; regisztrálj magad minél előbb.' },
+      en: { subject: `ADMIN account setup code: ${code}`, intro: 'Someone is setting up the ADMINISTRATOR account on the YOTA site. The admin account setup code is:', outro: 'Enter it in the same browser that registered. The code is valid for 15 minutes. If this was not you, do not enter the code; register the account yourself as soon as possible.' },
+    }[lang];
+    return compose({
+      to, lang, site,
+      kind: 'verify',
+      secret: code,
+      subject: a.subject,
+      text: `${a.intro}\n\n${code}\n\n${a.outro}\n\n${SIGN[lang]}`,
+      html: `${p(a.intro)}<p style="font-size:32px;letter-spacing:6px;font-weight:bold">${code}</p>${p(a.outro)}${p(SIGN[lang])}`,
+    });
+  }
   const hi = GREET[lang](operator);
   return compose({
     to, lang, site,
@@ -73,12 +95,42 @@ export function verificationEmail(to: string, operator: Recipient, code: string,
   });
 }
 
+/** The security code that completes a login (sent after a correct password). */
+export function loginCodeEmail(to: string, operator: Recipient, code: string, minutes: number, changePasswordUrl: string, lang: Lang, site: string): MailMessage {
+  const t = {
+    'sr-Latn': {
+      subject: `Kod za prijavu na YOTA sajt: ${code}`,
+      intro: 'Da završiš prijavu na svoj YOTA nalog, unesi ovaj kod za prijavu:',
+      outro: `Kod važi ${minutes} minuta. Ako se ne radi o tvojoj prijavi, ne unosi kod i odmah promeni lozinku:`,
+    },
+    hu: {
+      subject: `YOTA bejelentkezési kódod: ${code}`,
+      intro: 'A YOTA fiókodba való bejelentkezés befejezéséhez írd be ezt a kódot:',
+      outro: `${minutes} percig érvényes. Ha nem te jelentkezel be, ne add meg a kódot, és változtasd meg azonnal a jelszavadat:`,
+    },
+    en: {
+      subject: `Your YOTA sign-in code: ${code}`,
+      intro: 'To finish signing in to your YOTA account, enter this sign-in code:',
+      outro: `It is valid for ${minutes} minutes. If this was not you, do not enter the code and change your password now:`,
+    },
+  }[lang];
+  const hi = GREET[lang](operator);
+  return compose({
+    to, lang, site,
+    kind: 'login',
+    secret: code,
+    subject: t.subject,
+    text: `${hi}\n\n${t.intro}\n\n${code}\n\n${t.outro}\n${changePasswordUrl}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}<p style="font-size:32px;letter-spacing:6px;font-weight:bold">${code}</p>${p(t.outro)}${link(changePasswordUrl)}${p(SIGN[lang])}`,
+  });
+}
+
 export function resetEmail(to: string, operator: Recipient, url: string, lang: Lang, site: string): MailMessage {
   const t = {
     'sr-Latn': {
       subject: 'Link za promenu lozinke – YOTA Srbija',
       intro: 'Primili smo zahtev za promenu tvoje lozinke. Otvori sledeći link da postaviš novu lozinku (važi 30 minuta, jednokratno):',
-      outro: 'Ako nisi ti zatražio ovu promenu, slobodno ignoriši ovaj imejl; lozinka ostaje nepromenjena.',
+      outro: 'Ako zahtev za promenu lozinke ne potiče od tebe, slobodno ignoriši ovaj imejl; lozinka ostaje nepromenjena.',
     },
     hu: {
       subject: 'Jelszó-visszaállító link – YOTA Szerbia',
@@ -110,16 +162,17 @@ const TERMS: Record<Lang, Record<string, string>> = {
 
 export function bookingEmail(
   to: string,
-  b: { callsign: string; firstName?: string; station: string; band: string; mode: string; startMs: number; endMs: number; lockHours: number },
+  b: { callsign: string; firstName?: string; station: string; band: string; modes: string[]; startMs: number; endMs: number; lockHours: number; nowMs?: number },
   mySlotsUrl: string,
   lang: Lang,
   site: string,
 ): MailMessage {
   const term = (v: string) => TERMS[lang][v] ?? v;
   const range = fmtRangeUtc(b.startMs, b.endMs, lang);
+  const modeText = b.modes.map(term).join(', ');
   const t = {
     'sr-Latn': {
-      subject: `Potvrda termina: ${b.station} (${term(b.band)}, ${term(b.mode)})`,
+      subject: `Potvrda termina: ${b.station} (${term(b.band)}, ${modeText})`,
       intro: 'Tvoj termin u etru je uspešno rezervisan! Evo pregleda:',
       l: ['Pozivni znak stanice', 'Vreme', 'Opseg', 'Mod'],
       outro: 'Ne zaboravi da vodiš uredan elektronski dnevnik (ADIF) i pošalješ ga preko sajta, poštuješ satnicu i uživaš u prazničnom radu!',
@@ -128,7 +181,7 @@ export function bookingEmail(
       sign: '73 i srećna Nova godina,\nYOTA tim Srbija',
     },
     hu: {
-      subject: `Időpont visszaigazolása: ${b.station} (${term(b.band)}, ${term(b.mode)})`,
+      subject: `Időpont visszaigazolása: ${b.station} (${term(b.band)}, ${modeText})`,
       intro: 'Az adásidőd sikeresen lefoglalva! Íme a részletek:',
       l: ['Állomás hívójele', 'Időpont', 'Sáv', 'Üzemmód'],
       outro: 'Ne felejts el pontos elektronikus naplót (ADIF) vezetni és az oldalon keresztül elküldeni, tartsd be az időkeretet, és élvezd az ünnepi rádiózást!',
@@ -137,7 +190,7 @@ export function bookingEmail(
       sign: '73 és Boldog Új Évet,\nYOTA Csapat Szerbia',
     },
     en: {
-      subject: `Booking confirmed: ${b.station} (${term(b.band)}, ${term(b.mode)})`,
+      subject: `Booking confirmed: ${b.station} (${term(b.band)}, ${modeText})`,
       intro: 'Your operating block is confirmed! Here are the details:',
       l: ['Station callsign', 'Time', 'Band', 'Mode'],
       outro: 'Remember to keep an accurate electronic log (ADIF) and send it through the website, stick to your time slot, and enjoy the holiday operating!',
@@ -147,12 +200,20 @@ export function bookingEmail(
     },
   }[lang];
   const hi = GREET[lang]({ callsign: b.callsign, firstName: b.firstName });
-  const lock = {
+  // a block that starts within the lock window cannot be cancelled by the operator, so the email must not promise it
+  const locked = b.nowMs !== undefined && b.startMs - b.nowMs < b.lockHours * 3600_000;
+  const lock = locked ? {
+    'sr-Latn': `Termin počinje za manje od ${b.lockHours} h, pa ga ne možeš sam da otkažeš ili skratiš; ako ti je to potrebno, obrati se administratoru.`,
+    hu: `Az időpont ${b.lockHours} órán belül kezdődik, ezért nem tudod magad lemondani vagy rövidíteni; ha szükséges, kérd az adminisztrátort.`,
+    en: `This block starts in less than ${b.lockHours} hours, so you cannot cancel or shorten it yourself; if you need to, ask the site administrator.`,
+  }[lang] : {
     'sr-Latn': `Termin možeš da otkažeš ili skratiš najkasnije ${b.lockHours} h pre početka svakog bloka; posle toga se obrati administratoru.`,
     hu: `Az időpontot minden blokk kezdete előtt legkésőbb ${b.lockHours} órával mondhatod le vagy rövidítheted; utána kérd az adminisztrátort.`,
     en: `You can cancel or shorten this booking until ${b.lockHours} hours before each block starts; after that, ask the site administrator.`,
   }[lang];
-  const rows: [string, string][] = [[t.l[0], b.station], [t.l[1], range], [t.l[2], term(b.band)], [t.l[3], term(b.mode)]];
+  const rows: [string, string][] = [
+    [t.l[0], b.station], [t.l[1], range], [SERBIA[lang], fmtRangeSerbia(b.startMs, b.endMs, lang)], [t.l[2], term(b.band)], [MODE_LABEL[lang][b.modes.length > 1 ? 1 : 0], modeText],
+  ];
   const logUrl = mySlotsUrl.replace(/\/my-slots$/, '/send-log');
   return compose({
     to, lang, site,
@@ -226,7 +287,7 @@ export function startReminderEmail(
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
   const rows: [string, string][] = [
     [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [t.l[2], fmtRangeSerbia(s.startMs, s.endMs, lang)],
-    [t.l[3], s.bands.map(term).join(', ')], [t.l[4], s.modes.map(term).join(', ')],
+    [t.l[3], s.bands.map(term).join(', ')], [MODE_LABEL[lang][s.modes.length > 1 ? 1 : 0], s.modes.map(term).join(', ')],
   ];
   return compose({
     to, lang, site,
@@ -251,8 +312,8 @@ export function logReminderEmail(
     'sr-Latn': {
       subject: last ? `Poslednji podsetnik: još oko ${h} h za dnevnik (${s.station})` : `Podsetnik: pošalji dnevnik za ${s.station}`,
       intro: last
-        ? `Ovo je poslednji podsetnik: do roka je ostalo još oko ${h} h. Hvala ti što si bio u etru, pošalji nam dnevnik!`
-        : `Hvala ti što si bio u etru! Još čekamo tvoj dnevnik; do roka je ostalo oko ${h} h.`,
+        ? `Ovo je poslednji podsetnik: do roka je ostalo još oko ${h} h. Hvala ti na vremenu u etru, pošalji nam dnevnik!`
+        : `Hvala ti na vremenu u etru! Još čekamo tvoj dnevnik; do roka je ostalo oko ${h} h.`,
       l: ['Pozivni znak stanice', 'Tvoj termin', 'Rok'],
       send: 'Pošalji dnevnik:',
     },
@@ -274,7 +335,9 @@ export function logReminderEmail(
     },
   }[lang];
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
-  const rows: [string, string][] = [[t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [t.l[2], fmtDeadline(s.deadlineMs, lang)]];
+  const rows: [string, string][] = [
+    [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [SERBIA[lang], fmtRangeSerbia(s.startMs, s.endMs, lang)], [t.l[2], fmtDeadline(s.deadlineMs, lang)],
+  ];
   return compose({
     to, lang, site,
     kind: 'reminder',
@@ -304,7 +367,7 @@ export function strikeEmail(to: string, s: SessionInfo & { strikes: number }, lo
     },
   }[lang];
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
-  const when = fmtRangeUtc(s.startMs, s.endMs, lang);
+  const when = `${fmtRangeUtc(s.startMs, s.endMs, lang)}\n${SERBIA[lang]}: ${fmtRangeSerbia(s.startMs, s.endMs, lang)}`;
   return compose({
     to, lang, site,
     kind: 'strike',

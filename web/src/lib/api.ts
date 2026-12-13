@@ -4,10 +4,12 @@ export interface EventConfig {
 export interface Booking { id: number; station: string; callsign: string; band: string; mode: string; start: string; end: string; note: string }
 export interface GalleryImage { id: number; url: string; thumbUrl: string; width: number; height: number; sender: string; date: string; note: string }
 export interface Caption { sender: string; date: string; note: string }
-export interface BookingInput { userId: number; station: string; band: string; mode: string; start: string; end: string; note: string }
+export interface BookingInput { userId: number; station: string; band: string; modes: string[]; start: string; end: string; note: string }
 export interface LogStatus { banned: boolean; strikes: number; limit: number; pending: { station: string; start: string; end: string; deadline: string }[] }
 export type LangCode = 'sr-Latn' | 'hu' | 'en';
 export interface LogEntry { firstName?: string; lastName?: string; id: number; callsign: string; station: string; note: string; filename: string; size: number; qsos: number; forwarded: boolean; createdAt: string }
+export interface LoginChallenge { needsCode: true; challenge: string; email: string; resendAfter: number; codeMinutes: number }
+export type LoginResult = { user: User } | LoginChallenge;
 export interface User { id: number; callsign: string; role: 'user' | 'admin'; email: string | null; emailVerified: boolean; lang: LangCode; banned?: boolean; firstName: string; lastName: string }
 export interface AdminUser { id: number; callsign: string; email: string | null; emailVerified: boolean; role: string; createdAt: string; blocks: number; banned: boolean; strikes: number; firstName: string; lastName: string }
 
@@ -44,7 +46,9 @@ export interface Pending { needsVerification: true; callsign: string; email: str
 export const api = {
   config: () => call<EventConfig>('GET', '/api/config'),
   me: () => call<{ user: User | null }>('GET', '/api/me'),
-  login: (callsign: string, password: string) => call<{ user: User }>('POST', '/api/auth/login', { callsign, password }),
+  login: (callsign: string, password: string, lang?: LangCode) => call<LoginResult>('POST', '/api/auth/login', { callsign, password, lang }),
+  loginVerify: (challenge: string, code: string) => call<{ user: User }>('POST', '/api/auth/login/verify', { challenge, code }),
+  loginResend: (challenge: string, lang?: LangCode) => call<{ ok: true; sent: boolean; resendAfter: number }>('POST', '/api/auth/login/resend', { challenge, lang }),
   register: (callsign: string, email: string, password: string, lang: LangCode, firstName: string, lastName: string) =>
     call<Pending>('POST', '/api/auth/register', { callsign, email, password, lang, firstName, lastName }),
   setName: (firstName: string, lastName: string) => call<{ firstName: string; lastName: string }>('POST', '/api/me/name', { firstName, lastName }),
@@ -55,9 +59,10 @@ export const api = {
   setEmail: (email: string) => call<{ ok: true; resendAfter: number; email: string }>('POST', '/api/me/email', { email }),
   setLang: (lang: LangCode) => call('POST', '/api/me/lang', { lang }),
   logout: () => call<{ ok: true }>('POST', '/api/auth/logout'),
+  signOutEverywhere: () => call<{ ok: true }>('POST', '/api/me/sign-out-everywhere'),
   changePassword: (current: string, next: string) => call('POST', '/api/me/password', { current, next }),
   bookings: () => call<{ bookings: Booking[] }>('GET', '/api/bookings'),
-  book: (p: { station: string; band: string; mode: string; start: string; end: string }) =>
+  book: (p: { station: string; band: string; modes: string[]; start: string; end: string }) =>
     call<{ bookings: Booking[] }>('POST', '/api/bookings', p),
   cancel: (ids: number[]) => call<{ ids: number[] }>('POST', '/api/bookings/cancel', { ids }),
   adminUsers: () => call<{ users: AdminUser[] }>('GET', '/api/admin/users'),

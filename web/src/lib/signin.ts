@@ -1,10 +1,15 @@
 import { useApp } from './state';
 import { useI18n } from '../i18n';
 import { api, type User } from './api';
+import { readPrefs } from './prefs';
 
 const CHOSEN = 'langChosen';
 /** Remember that the user clicked the language switch during this visit. */
 export const markLangChosen = () => sessionStorage.setItem(CHOSEN, '1');
+/** A language the visitor picked in this visit or in an earlier one (settings cookie / stored choice). */
+export const langIsExplicit = (): boolean => {
+  try { return !!sessionStorage.getItem(CHOSEN) || !!readPrefs().lang || localStorage.getItem('lang') !== null; } catch { return false; }
+};
 
 /**
  * After login/verification: on a device where the user has not just picked a language, apply the account's saved
@@ -16,7 +21,7 @@ export function useSignIn(): (u: User) => void {
   return (u) => {
     setUser(u);
     if (u.lang === lang) return;
-    if (sessionStorage.getItem(CHOSEN)) void api.setLang(lang).catch(() => undefined);
+    if (langIsExplicit()) void api.setLang(lang).catch(() => undefined);
     else setLang(u.lang);
   };
 }

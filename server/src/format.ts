@@ -17,15 +17,20 @@ const hm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 export function fmtDeadline(ms: number, lang: Lang): string {
   const part = (timeZone: string) =>
     new Intl.DateTimeFormat(LOCALE[lang], { timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms));
-  const local = { 'sr-Latn': 'po vremenu u Srbiji', hu: 'szerbiai idő szerint', en: 'Serbian time' }[lang];
-  return `${part('UTC')} UTC / ${part('Europe/Belgrade')} (${local})`;
+  return `${part('UTC')} UTC / ${part('Europe/Belgrade')} (${belgradeTag(ms)})`;
+}
+
+/** "Europe/Belgrade, UTC+1": the zone is printed once, with its offset at that instant. */
+export function belgradeTag(ms: number): string {
+  const name = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Belgrade', timeZoneName: 'shortOffset' }).formatToParts(new Date(ms)).find((p) => p.type === 'timeZoneName')?.value ?? 'GMT+1';
+  return `Europe/Belgrade, ${name.replace('GMT', 'UTC')}`;
 }
 
 /** The same range in Serbian local time (Europe/Belgrade). */
 export function fmtRangeSerbia(startMs: number, endMs: number, lang: Lang): string {
   const part = (ms: number) =>
     new Intl.DateTimeFormat(LOCALE[lang], { timeZone: 'Europe/Belgrade', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms));
-  return `${part(startMs)} - ${part(endMs)} (Europe/Belgrade)`;
+  return `${part(startMs)} - ${part(endMs)} (${belgradeTag(startMs)})`;
 }
 
 /**

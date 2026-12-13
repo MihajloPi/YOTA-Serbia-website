@@ -13,8 +13,10 @@ import { useTerm } from '../lib/terms';
 import { clearSelection, readSelection, saveSelection } from '../lib/signin';
 import { SLOT_MS, isoDay } from '../lib/time';
 import type { Span } from '../lib/spans';
+import { readPrefs, savePrefs } from '../lib/prefs';
+import { nowMs } from '../lib/clock';
 
-interface Pending { s: number; e: number; station: string; avoid?: { band: string; mode: string } }
+interface Pending { s: number; e: number; station: string; avoid?: { band: string; modes: string[] } }
 
 export function CalendarPage() {
   const { config, user, tz, tzMode, localTz } = useApp();
@@ -23,7 +25,7 @@ export function CalendarPage() {
   const [params, setParams] = useSearchParams();
   const nav = useNavigate();
   const [restored] = useState(readSelection);
-  const wanted = params.get('station') ?? restored?.station ?? localStorage.getItem('lastStation') ?? '';
+  const wanted = params.get('station') ?? restored?.station ?? readPrefs().station ?? localStorage.getItem('lastStation') ?? '';
   const station = config && config.callsigns.includes(wanted) ? wanted : config?.callsigns[0] ?? '';
   const [booking, setBooking] = useState<Pending | null>(null);
   const [managing, setManaging] = useState<Span | null>(null);
@@ -46,9 +48,9 @@ export function CalendarPage() {
   }
   /** "Book this time on another band/mode": the part of that booking which is still bookable. */
   function bookOther(span: Span) {
-    const from = Math.max(span.startMs, Math.floor(Date.now() / SLOT_MS) * SLOT_MS);
+    const from = Math.max(span.startMs, Math.floor(nowMs() / SLOT_MS) * SLOT_MS);
     setDetails(null);
-    book(from, Math.min(span.endMs, from + 96 * SLOT_MS), { band: span.band, mode: span.mode });
+    book(from, Math.min(span.endMs, from + 96 * SLOT_MS), { band: span.band, modes: span.modes });
   }
 
   return (
@@ -56,9 +58,9 @@ export function CalendarPage() {
       <a className="skip-inline" href="#after-calendar">{t('cal.skip')}</a>
       <h1 style={{ fontSize: 'clamp(1.6rem,4vw,2.4rem)' }}>{t('cal.title')}</h1>
       <div className="cal-toolbar">
-        <div className="tabs" role="tablist" aria-label={t('book.callsign')}>
+        <div className="tabs" role="tablist" aria-label={t('book.station', { callsigns: config!.callsigns.join(' / ') })}>
           {config.callsigns.map((c) => (
-            <button key={c} role="tab" aria-selected={c === station} onClick={() => { localStorage.setItem('lastStation', c); setParams({ station: c }); }}>{c}</button>
+            <button key={c} role="tab" aria-selected={c === station} onClick={() => { localStorage.setItem('lastStation', c); savePrefs({ station: c }); setParams({ station: c }); }}>{c}</button>
           ))}
         </div>
         <span className="muted">{tzMode === 'utc' ? t('cal.showingUtc') : t('cal.showingLocal', { zone: localTz })}</span>
@@ -100,8 +102,8 @@ export function CalendarPage() {
         <BlockDetails
           span={details}
           onClose={() => setDetails(null)}
-          onBookOther={!isAdmin && details.endMs > Date.now() ? () => bookOther(details) : undefined}
-          onManage={user?.callsign === details.callsign && details.endMs > Date.now() ? () => { setManaging(details); setDetails(null); } : undefined}
+          onBookOther={!isAdmin && user?.callsign !== details.callsign && details.endMs > nowMs() ? () => bookOther(details) : undefined}
+          onManage={user?.callsign === details.callsign && details.endMs > nowMs() ? () => { setManaging(details); setDetails(null); } : undefined}
           onEdit={isAdmin ? () => { setAdmin({ span: details, station: details.station, startMs: details.startMs, endMs: details.endMs }); setDetails(null); } : undefined}
         />
       )}

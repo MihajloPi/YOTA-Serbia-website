@@ -4,7 +4,7 @@ const PW = 'correct-horse-9';
 const emailOf = (cs: string) => `${cs.toLowerCase()}@example.org`;
 
 /** Read the newest mail of a kind for an address from the dev-only outbox (server runs with MAIL_DEV=true). */
-async function mailSecret(request: APIRequestContext, to: string, kind: 'verify' | 'reset' | 'booking'): Promise<string> {
+async function mailSecret(request: APIRequestContext, to: string, kind: 'verify' | 'reset' | 'booking' | 'login'): Promise<string> {
   for (let i = 0; i < 30; i++) {
     const r = await request.get(`/api/dev/outbox?to=${encodeURIComponent(to)}&kind=${kind}`);
     const mails = (await r.json()).mails as { secret?: string }[];
@@ -31,6 +31,26 @@ async function confirmCode(page: Page, callsign: string) {
   await page.getByLabel('Confirmation code').fill(code);
   await page.getByRole('button', { name: 'Confirm', exact: true }).click();
 }
+/** Log in with callsign + password, then the security code that is emailed on every login. */
+async function loginWithCode(page: Page, callsign: string, password = PW, to = emailOf(callsign)) {
+  await page.goto('/login');
+  await page.getByLabel('Callsign').fill(callsign);
+  await page.getByLabel('Password').fill(password);
+  const before = await mailCount(page.request, to, 'login');
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Security code' })).toBeVisible();
+  for (let i = 0; i < 30 && (await mailCount(page.request, to, 'login')) === before; i++) await page.waitForTimeout(200);
+  await page.getByLabel('Security code').fill(await mailSecret(page.request, to, 'login'));
+  await page.getByRole('button', { name: 'Confirm', exact: true }).click();
+}
+/** Tick exactly these modes in the booking dialog. */
+async function pickModes(dlg: ReturnType<Page['getByRole']>, want: string[]) {
+  for (const cb of await dlg.getByRole('checkbox').all()) {
+    const name = ((await cb.evaluate((el) => el.closest('label')?.textContent ?? '')) as string).trim();
+    const should = want.includes(name);
+    if ((await cb.isChecked()) !== should) await cb.setChecked(should);
+  }
+}
 async function signup(browser: Browser, callsign: string, opts: { timezoneId?: string; viewport?: { width: number; height: number } } = {}) {
   const ctx = await browser.newContext(opts);
   const page = await ctx.newPage();
@@ -44,9 +64,9 @@ async function gotoDay(page: Page, station: string, day: string) {
   await page.goto(`/calendar?station=${station}`);
   await page.locator('#jump').fill(day);
 }
-const slot = (page: Page, iso: string) => page.locator(`button.tl-slot[aria-label$="${iso}"]`);
+const slot = (page: Page, iso: string) => page.locator(`button.tl-slot[data-slot="${Date.parse(iso)}"]`);
 
-async function bookRange(page: Page, from: string, to: string, band = '20m', mode = 'SSB') {
+async function bookRange(page: Page, from: string, to: string, band = '20m', mode: string | string[] = 'SSB') {
   // a slot under another operator's block opens its details first, which offers booking on another band/mode
   const hit = await slot(page, from).evaluate((el) => {
     el.scrollIntoView({ block: 'center' });
@@ -64,7 +84,7 @@ async function bookRange(page: Page, from: string, to: string, band = '20m', mod
   const dlg = page.getByRole('dialog');
   await expect(dlg).toBeVisible();
   await dlg.getByLabel('Band').selectOption(band);
-  await dlg.getByLabel('Mode').selectOption(mode);
+  await pickModes(dlg, Array.isArray(mode) ? mode : [mode]);
   await dlg.getByRole('button', { name: 'Confirm booking' }).click();
 }
 
@@ -132,7 +152,7 @@ test('drag-select with the mouse and partial cancel (trim the first block)', asy
   await expect(dlg).toContainText('Tue 22 Dec 14:00-15:30 UTC');
   await expect(dlg).toContainText('3 blocks of 30 minutes');
   await dlg.getByLabel('Band').selectOption('40m');
-  await dlg.getByLabel('Mode').selectOption('FT8');
+  await pickModes(dlg, ['FT8']);
   await dlg.getByRole('button', { name: 'Confirm booking' }).click();
   await expect(u.page.locator('.tl-block.own')).toHaveCount(1);
   // remembered choices
@@ -141,7 +161,8 @@ test('drag-select with the mouse and partial cancel (trim the first block)', asy
   await slot(u.page, '2026-12-22T18:00:00Z').click();
   await slot(u.page, '2026-12-22T18:00:00Z').click();
   await expect(u.page.getByRole('dialog').getByLabel('Band', { exact: true })).toHaveValue('40m');
-  await expect(u.page.getByRole('dialog').getByLabel('Mode', { exact: true })).toHaveValue('FT8');
+  await expect(u.page.getByRole('dialog').getByRole('checkbox', { name: 'FT8' })).toBeChecked();
+  await expect(u.page.getByRole('dialog').getByRole('checkbox', { name: 'SSB' })).not.toBeChecked();
   await u.page.getByRole('button', { name: 'Cancel', exact: true }).click();
   // trim: cancel only the first 30-minute block
   await u.page.locator('.tl-block.own .tl-manage').click();
@@ -166,7 +187,7 @@ test('UTC / Local toggle shifts displayed times but not the booked UTC slot; hea
   await slot(t.page, '2026-12-22T01:00:00Z').click();
   const dlg = t.page.getByRole('dialog');
   await expect(dlg).toContainText('01:00-01:30 UTC');
-  await expect(dlg).toContainText('10:00-10:30 (Asia/Tokyo)');
+  await expect(dlg).toContainText('10:00-10:30 (Asia/Tokyo, UTC+9)');
   await t.ctx.close();
 });
 
@@ -256,10 +277,7 @@ test('forgot password: emailed link sets a new password and signs out old sessio
   await p.getByLabel('New password').fill('another-passphrase-8');
   await p.getByRole('button', { name: 'Set new password' }).click();
   await expect(p.getByRole('alert')).toContainText('invalid or has expired');
-  await p.goto('/login');
-  await p.getByLabel('Callsign').fill('YU1FRG');
-  await p.getByLabel('Password').fill('a-fresh-passphrase-7');
-  await p.getByRole('button', { name: 'Log in', exact: true }).click();
+  await loginWithCode(p, 'YU1FRG', 'a-fresh-passphrase-7');
   await expect(p).toHaveURL(/\/calendar/);
   await fresh.close(); await u.ctx.close();
 });
@@ -274,8 +292,8 @@ test('login rate limit shows a friendly countdown', async ({ page }) => {
     await btn.click();
     await page.waitForTimeout(150);
   }
-  await expect(page.getByRole('alert')).toContainText(/Too many attempts. Try again in \d+ s/);
-  await expect(page.getByRole('button', { name: /Try again in \d+ s/ })).toBeDisabled();
+  await expect(page.getByRole('alert')).toContainText(/Too many attempts. Try again in \d+ (s|min)/);
+  await expect(page.getByRole('button', { name: /Try again in \d+ (s|min)/ })).toBeDisabled();
 });
 
 test('Serbian (Latin) is the default on a first visit, switch persists, html lang follows', async ({ browser }) => {
@@ -328,6 +346,12 @@ test('feed links work on the calendar page (copy feedback, webcal link)', async 
   await expect(u.page.getByRole('button', { name: 'Feed URL copied to the clipboard' }).or(u.page.getByText('Feed URL copied to the clipboard').first())).toBeVisible();
   expect(await u.page.evaluate(() => navigator.clipboard.readText())).toMatch(/\/api\/calendar\/YU26YOTA\.ics$/);
   await expect(u.page.getByRole('link', { name: 'Open in calendar app' })).toHaveAttribute('href', /^webcal:\/\/.*\/api\/calendar\/YU26YOTA\.ics$/);
+  // a downloaded copy would go stale, so there is no download option anywhere
+  await expect(u.page.getByText(/Download \.ics/i)).toHaveCount(0);
+  await u.page.goto('/');
+  await expect(u.page.getByText(/Download \.ics/i)).toHaveCount(0);
+  await u.page.goto('/my-slots');
+  await expect(u.page.getByText(/Download \.ics/i)).toHaveCount(0);
   await u.ctx.close();
 });
 
@@ -335,10 +359,7 @@ test('admin sees users; pending registrations are hidden; anonymous cannot', asy
   // the admin account was set up by iteration3.spec.ts, which runs first
   const adm = { ctx: await browser.newContext(), page: null as unknown as Page };
   adm.page = await adm.ctx.newPage();
-  await adm.page.goto('/login');
-  await adm.page.getByLabel('Callsign').fill('admin');
-  await adm.page.getByLabel('Password').fill(PW);
-  await adm.page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await loginWithCode(adm.page, 'admin', PW, 'owner@example.org'); // the admin code goes to ADMIN_EMAIL
   await expect(adm.page.getByRole('button', { name: /Log out/ })).toBeAttached();
   await adm.page.goto('/admin');
   await expect(adm.page.getByRole('heading', { name: /Users/ })).toBeVisible();
@@ -361,7 +382,7 @@ test('a block starting within 12 hours warns before booking and is locked afterw
   const dlg = u.page.getByRole('dialog');
   await expect(dlg).toContainText('less than 12 hours');
   await dlg.getByLabel('Band').selectOption('2m');
-  await dlg.getByLabel('Mode').selectOption('FM');
+  await pickModes(dlg, ['FM']);
   await dlg.getByRole('button', { name: 'Confirm booking' }).click();
   await expect(u.page.locator('.tl-block.own')).toHaveCount(1);
   await u.page.locator('.tl-block.own .tl-manage').click();

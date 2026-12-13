@@ -2,7 +2,7 @@
 
 Scheduling website for the shared Serbian YOTA callsigns (**YT26YOTA** and **YU26YOTA**) during December YOTA Month ([events.ham-yota.com](https://events.ham-yota.com/)).
 
-Young operators register with their **Serbian callsign** (prefixes `YT` / `YU`, set in `config/event.json` as `allowedPrefixes`), a **required email address** and a password. A 6-digit code is emailed to confirm the address; the account cannot log in or book until it is confirmed. They then book, trim or cancel their operating periods in **30-minute UTC blocks** (band + mode) and receive a confirmation email for every booking. Each callsign has its own live calendar with a UTC / local-time toggle, and a subscribable `.ics` feed (webcal link, copy button, Google Calendar link).
+Young operators register with their **Serbian callsign** (prefixes `YT` / `YU`, set in `config/event.json` as `allowedPrefixes`), a **required email address** and a password. A 6-digit code is emailed to confirm the address; the account cannot log in or book until it is confirmed. **Every later login also emails a fresh 6-digit security code** (see "Email setup"). They then book, trim or cancel their operating periods in **30-minute UTC blocks** (one band, one or more modes) and receive a confirmation email for every booking. Each callsign has its own live calendar with a UTC / local-time toggle, and a live subscription feed (webcal link, copy button, Google Calendar link; deliberately no file download, because a downloaded copy would go stale as people book and cancel).
 
 - The whole UI and all emails are available in **Serbian (Latin script)**, **Hungarian** and **English**. Every first-time visitor sees Serbian, whatever the browser language; the SR / HU / EN switch in the header is remembered and, for logged-in users, saved to the account (emails follow the saved language).
 - **Light and dark mode**: follows the device setting until the visitor picks Light or Dark in the header (System returns to following the device).
@@ -11,7 +11,7 @@ Young operators register with their **Serbian callsign** (prefixes `YT` / `YU`, 
 - **Administrator**: the reserved account `admin` edits, creates and deletes any booking, adds public notes to booked times, moderates users, the gallery and the logs.
 - Forgot password: an emailed single-use link (30 minutes) sets a new password and signs out all sessions.
 - Bookings are allowed only from **1 December 00:00 UTC to 31 December 23:59 UTC**.
-- Operators may overlap in time freely on different callsigns, bands or modes. A booking is rejected only if the same callsign, band **and** mode are already taken in that block. One operator cannot hold two overlapping bookings.
+- Operators may overlap in time freely on different callsigns, bands or modes. A booking is rejected only if the same callsign, band **and** mode are already taken in that block. One operator may hold several modes on the same callsign and band at once (one booking with several modes), but cannot hold two overlapping bookings on different bands or callsigns.
 - All visual theming lives in `web/src/theme/`, so the look can be changed without touching the database or logic.
 - Callsigns, year, bands, modes and dates live in `config/event.json`, so they are changed every year without code edits.
 
@@ -38,6 +38,10 @@ Every email ends with a note that it was generated automatically by the website,
 
 Node.js 22 LTS recommended; 20.19 or newer is required (only Node 26 was tested). Gallery images are processed with `sharp` (prebuilt binaries). Stack: Fastify (TypeScript, run via tsx) + SQLite (better-sqlite3) + WebSocket; React + Vite front end (plain CSS design tokens) served by the same process.
 
+## Privacy and cookies
+
+Only strictly necessary cookies are used (`yota_sid`, `yota_lc`, `yota_td`, `yota_prefs`); no analytics, tracking or advertising. After the emailed code is entered once, that browser is remembered for 90 days (never for the admin account). Details in `docs/user-guide.md`.
+
 ## Installation on Linux (Debian / Ubuntu)
 
 ### Option A: Docker (recommended)
@@ -52,7 +56,19 @@ nano config/event.json        # check callsigns, allowedPrefixes, year and dates
 sudo docker compose up -d --build
 ```
 
-The app listens on port 3000 inside the container; Caddy (in `docker-compose.yml`) provides automatic HTTPS for the domain set in `.env` and sets `X-Forwarded-For`; compose sets `TRUST_PROXY=true` for the app (only safe because nothing but Caddy can reach it). The image runs with `NODE_ENV=production`, so **the container refuses to start without SMTP settings and a real `SESSION_SECRET`** (see "Email setup").
+The app listens on port 3000 **inside** the container only: compose does not publish it to the host (`expose`, not `ports`), so only Caddy on ports 80 and 443 is reachable. Caddy (in `docker-compose.yml`) sets `X-Forwarded-For`; compose sets `TRUST_PROXY=true` for the app (only safe because nothing but Caddy can reach it) and forces `HOST=0.0.0.0` inside the container, so `HOST` in `.env` is ignored under Docker. Caddy starts once the app reports healthy; after `up` wait about 10 seconds (a `502` in the first moments is normal).
+
+`DOMAIN` and `PUBLIC_URL` must agree:
+
+| Situation | `.env` |
+|---|---|
+| Public site with automatic HTTPS | `DOMAIN=your.domain`, `PUBLIC_URL=https://your.domain`; forward router ports 80 and 443 to the server |
+| Plain http on a LAN or by IP address | `DOMAIN=:80`, `PUBLIC_URL=http://<server-ip>` (Caddy then answers any host name or IP with no certificate; an `https://` `PUBLIC_URL` would set Secure cookies that browsers refuse to send over http, so nobody could log in) |
+| Local trial | `DOMAIN=localhost` (HTTPS with a local certificate; plain http redirects to it) |
+
+After **every** change to `.env` run `sudo docker compose up -d --force-recreate` (editing the file alone changes nothing; variables already set in your shell override `.env`, check with `echo "[$DOMAIN]"`). Browsers cache the `308` redirect to https that Caddy sent earlier: use a private window or forget the site. Something not working? See [docs/troubleshooting.md](docs/troubleshooting.md).
+
+If a secret has ever been pasted into a chat, an issue or a screenshot, rotate it: a new `SESSION_SECRET` (`openssl rand -hex 48`; this signs everyone out) and a new Google app password (revoke the old one). The image runs with `NODE_ENV=production`, so **the container refuses to start without SMTP settings and a real `SESSION_SECRET`** (see "Email setup").
 
 ### Option B: Bare metal with systemd
 
@@ -119,7 +135,7 @@ The admin account does not operate on air (it cannot book for itself) and it can
 
 ## Email setup
 
-The site sends: the 6-digit confirmation code, the password-reset link, the booking confirmation, the "one hour before" notice, log reminders, strike and ban notices and, to `ADMIN_EMAIL`, new radio logs and bans. It uses SMTP through nodemailer (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` in `.env`). Email sending never blocks or fails a booking: errors are only logged.
+The site sends: the 6-digit confirmation code, the login security code, the password-reset link, the booking confirmation, the "one hour before" notice, log reminders, strike and ban notices and, to `ADMIN_EMAIL`, new radio logs and bans. It uses SMTP through nodemailer (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` in `.env`). Email sending never blocks or fails a booking: errors are only logged.
 
 - **Not configured** (development): emails are printed to the server console, including the codes, and a loud warning is logged at startup.
 - **Production** (`NODE_ENV=production`) without SMTP: the server **refuses to start**, unless `MAIL_DEV=true` (then mail is only logged, never delivered; for trials only).
@@ -133,6 +149,10 @@ Google no longer accepts the normal account password for SMTP. Create an *app pa
 3. Copy the 16-character password Google shows (spaces do not matter).
 4. In the server's private `.env` set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_SECURE=true`, `SMTP_USER=<the mailbox address>`, `SMTP_PASS=<the app password>` and `MAIL_FROM="YOTA Serbia <the mailbox address>"`. Never commit `.env`.
 5. Restart the app and register a test account: the confirmation code should arrive. Gmail limits a normal mailbox to roughly 500 messages per day; the app also limits mails per IP and per address.
+
+`MAIL_FROM` must contain an address, e.g. `MAIL_FROM="YOTA Serbia <the mailbox address>"`; a bare display name is refused by the mail server. If it has no address the server falls back to `SMTP_USER` and logs a warning at startup. Docker Compose removes the surrounding quotes of `.env` values; the app also strips them, so both work.
+
+**Every login sends one email.** After a correct callsign and password the site emails a fresh 6-digit security code (valid 10 minutes, 5 tries, a new code can be requested after 60 seconds); the session starts only when it is entered. This stops bots from guessing passwords and means the login mails count against the mailbox quota. Limits per account, per IP and per address keep this bounded, and a daily total for login codes (`LOGIN_MAIL_DAILY_LIMIT`, default 250) always leaves room for sign-up and password-reset mails. The admin code goes to `ADMIN_EMAIL`. Accounts that existed before email became mandatory and have no verified email keep the password-only login until they add one.
 
 ## Callsigns
 
@@ -199,7 +219,7 @@ Dictionaries are in `web/src/i18n/` (`en.ts` is the key source, `sr-latn.ts` Ser
 
 ## Theme
 
-All theming is in `web/src/theme/` (light and dark tokens, the pre-paint script `theme-init.js`, SVG/CSS art: Christmas trees, wreaths, holly, mistletoe, baubles, candy canes, string lights, handheld/base/mobile transceivers, microphone, Yagi; snow and radio-wave components). The app only reaches theme components through `web/src/lib/themeSlots.tsx`, which tolerates any missing export, so a replacement theme only has to provide the CSS token set and `theme-init.js` (see [docs/development.md](docs/development.md#themes)). Nothing in the database or API depends on it. All artwork is original, generic stylised drawings with no logos or trademarks; see `web/src/theme/CREDITS.md`.
+All theming is in `web/src/theme/` (light and dark tokens, the pre-paint script `theme-init.js`, SVG/CSS art: Christmas trees, wreaths, holly, mistletoe, baubles, candy canes, string lights, handheld/base/mobile transceivers, microphone, Yagi; snow and radio-wave components). The app only reaches theme components through `web/src/lib/themeSlots.tsx`, which tolerates any missing export, so a replacement theme only has to provide the CSS token set (`theme-init.js` is optional: without it the build serves a small default that follows the device; `--gradient-accent: none` is fine) (see [docs/development.md](docs/development.md#themes)). Nothing in the database or API depends on it. All artwork is original, generic stylised drawings with no logos or trademarks; see `web/src/theme/CREDITS.md`.
 
 ## License
 

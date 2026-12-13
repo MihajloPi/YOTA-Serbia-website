@@ -2,27 +2,38 @@ import type { Booking } from './api';
 import { SLOT_MS } from './time';
 
 export interface Span {
-  key: string; station: string; callsign: string; band: string; mode: string;
-  startMs: number; endMs: number; ids: number[]; note: string;
+  key: string; station: string; callsign: string; band: string; /** every mode held in these slots, sorted */ modes: string[];
+  startMs: number; endMs: number; /** ids of ALL rows (one per slot and mode) */ ids: number[]; note: string;
 }
 
-/** Merge adjacent 30-minute rows of the same station/operator/band/mode into spans. */
-export function mergeSpans(rows: Booking[]): Span[] {
-  const sorted = rows
-    .map((b) => ({ ...b, s: Date.parse(b.start) }))
-    .sort((a, b) =>
-      a.station.localeCompare(b.station) || a.callsign.localeCompare(b.callsign) ||
-      a.band.localeCompare(b.band) || a.mode.localeCompare(b.mode) || (a.note ?? '').localeCompare(b.note ?? '') || a.s - b.s);
+/**
+ * Merge bookings into spans: first the rows of one slot (one per mode) into a mode set, then adjacent slots of the same
+ * station/operator/band with the SAME set of modes and the same note.
+ */
+export function mergeSpans(rows: Booking[], order: string[] = []): Span[] {
+  const rank = (m: string) => { const i = order.indexOf(m); return i < 0 ? 999 : i; };
+  const bySlot = new Map<string, { station: string; callsign: string; band: string; s: number; note: string; modes: string[]; ids: number[] }>();
+  for (const r of rows) {
+    const s = Date.parse(r.start);
+    const k = [r.station, r.callsign, r.band, s].join('|');
+    const g = bySlot.get(k);
+    if (g) { if (!g.modes.includes(r.mode)) g.modes.push(r.mode); g.ids.push(r.id); if (!g.note && r.note) g.note = r.note; }
+    else bySlot.set(k, { station: r.station, callsign: r.callsign, band: r.band, s, note: r.note ?? '', modes: [r.mode], ids: [r.id] });
+  }
+  const slots = [...bySlot.values()].map((g) => ({ ...g, modes: g.modes.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)) }));
+  slots.sort((a, b) =>
+    a.station.localeCompare(b.station) || a.callsign.localeCompare(b.callsign) || a.band.localeCompare(b.band) ||
+    a.modes.join('+').localeCompare(b.modes.join('+')) || a.note.localeCompare(b.note) || a.s - b.s);
   const out: Span[] = [];
-  for (const r of sorted) {
+  for (const r of slots) {
     const last = out[out.length - 1];
     if (last && last.station === r.station && last.callsign === r.callsign && last.band === r.band &&
-        last.mode === r.mode && last.note === (r.note ?? '') && last.endMs === r.s) {
+        last.modes.join('+') === r.modes.join('+') && last.note === r.note && last.endMs === r.s) {
       last.endMs = r.s + SLOT_MS;
-      last.ids.push(r.id);
+      last.ids.push(...r.ids);
     } else {
-      out.push({ key: `${r.station}-${r.callsign}-${r.band}-${r.mode}-${r.s}`, station: r.station, callsign: r.callsign,
-        band: r.band, mode: r.mode, startMs: r.s, endMs: r.s + SLOT_MS, ids: [r.id], note: r.note ?? '' });
+      out.push({ key: `${r.station}-${r.callsign}-${r.band}-${r.modes.join('+')}-${r.s}`, station: r.station, callsign: r.callsign,
+        band: r.band, modes: r.modes, startMs: r.s, endMs: r.s + SLOT_MS, ids: [...r.ids], note: r.note });
     }
   }
   return out.sort((a, b) => a.startMs - b.startMs);

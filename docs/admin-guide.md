@@ -8,11 +8,13 @@ There is exactly one administrator: the reserved account `admin`. It is separate
 2. Immediately open the site, choose **Sign up**, type `admin` as the callsign and choose a password.
 3. A 6-digit code is emailed to `ADMIN_EMAIL`. Enter it in the same browser.
 
+Every later login of the `admin` account also emails a security code to `ADMIN_EMAIL` (valid 10 minutes). Without `ADMIN_EMAIL` the admin cannot log in. The first setup mail is titled "ADMIN account setup code"; once the account exists, trying to register `admin` again is refused like any taken callsign and sends nothing.
+
 If you receive a code you did not request, do not enter it; register again yourself. Once verified, `admin` cannot be registered again. "Forgot password" for `admin` also mails `ADMIN_EMAIL`.
 
 ## Bookings
 
-On the **Admin** page you can create, edit and delete any booking, including past ones. The booking window and conflict rules still apply. The 12-hour cancellation lock does not apply to you.
+On the **Admin** page you can create, edit and delete any booking (one or several modes per booking), including past ones. Editing a past booking never adds or removes a strike and never re-sends a reminder that was already sent. The booking window and conflict rules still apply. The 12-hour cancellation lock does not apply to you.
 
 You can add a short public **note** (up to 200 characters) to a booked time. Everyone can see it, so do not put personal data in it.
 

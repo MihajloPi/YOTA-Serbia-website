@@ -43,6 +43,8 @@ if (mail.warning) {
   console.warn(`\n${bar}\n  WARNING: ${mail.warning}\n${bar}\n`);
 }
 
+for (const n of mail.notes) console.warn(`WARNING: ${n}`);
+
 const publicUrl = attempt(() => resolvePublicUrl(process.env));
 if (publicUrl.warning) console.warn(`WARNING: ${publicUrl.warning}`);
 const adminEmail = attempt(() => resolveAdminEmail(process.env.ADMIN_EMAIL));
@@ -52,7 +54,16 @@ if (process.env.ADMIN_CALLSIGN) console.warn('WARNING: ADMIN_CALLSIGN is no long
 // Test-only knob: raise the generic per-IP limits (Playwright creates dozens of accounts from one IP).
 // Login-failure limits are never relaxed, and it is ignored in production.
 const relax = production ? 1 : Math.max(1, Number(process.env.RATE_LIMIT_RELAX ?? 1) || 1);
-const limits = { authIpPerMin: 60 * relax, mailIpPer15m: 10 * relax, apiWriteIpPerMin: 240 * relax };
+const dailyLoginMails = Number(process.env.LOGIN_MAIL_DAILY_LIMIT);
+const limits = {
+  authIpPerMin: 60 * relax,
+  mailIpPer15m: 10 * relax,
+  apiWriteIpPerMin: 240 * relax,
+  loginMailIpPer15m: 12 * relax,
+  loginMailPerAccountPerHour: 6 * relax,
+  loginMailPerAddressPerHour: 6 * relax,
+  ...(Number.isFinite(dailyLoginMails) && dailyLoginMails > 0 ? { loginMailPerDay: Math.floor(dailyLoginMails) } : {}),
+};
 
 const trustProxy = ['true', '1', 'yes'].includes((process.env.TRUST_PROXY ?? '').toLowerCase());
 const dbPath = resolve(process.env.DB_PATH ?? 'data/yota.sqlite');

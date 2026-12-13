@@ -10,6 +10,8 @@ import { FeedLinks } from '../components/FeedLinks';
 import { ManageDialog } from '../components/BookingDialog';
 import { SLOT_MS, cancelLocked, fmtSpan } from '../lib/time';
 import { Slot } from '../lib/themeSlots';
+import { useZoneLabel } from '../lib/zone';
+import { nowMs } from '../lib/clock';
 
 const hoursOf = (spans: Span[]) => spans.reduce((n, s) => n + (s.endMs - s.startMs) / SLOT_MS, 0) / 2;
 
@@ -17,21 +19,22 @@ export function MySlots() {
   const { user, bookings, config, tz } = useApp();
   const { t, tp, locale } = useI18n();
   const [managing, setManaging] = useState<Span | null>(null);
-  const mine = useMemo(() => mergeSpans(bookings.filter((b) => b.callsign === user?.callsign)), [bookings, user]);
+  const zone = useZoneLabel();
+  const mine = useMemo(() => mergeSpans(bookings.filter((b) => b.callsign === user?.callsign), config?.modes), [bookings, user, config]);
   if (!user) return <Navigate to="/login" replace />;
   if (user.role === 'admin') return <Navigate to="/admin" replace />;
-  const now = Date.now();
+  const now = nowMs();
   const hours = config?.cancelLockHours ?? 12;
   const upcoming = mine.filter((s) => s.endMs > now);
   const past = mine.filter((s) => s.endMs <= now).reverse();
-  const suffix = tz === 'UTC' ? 'UTC' : t('tz.local').toLowerCase();
+  const suffix = zone.full;
   const fmtH = (h: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(h);
 
   const card = (s: Span, canCancel: boolean) => (
     <li key={s.key} className="slot-card">
       <div className="slot-main">
         <span className="mono slot-station">{s.station}</span>
-        <BandChip band={s.band} mode={s.mode} />
+        <BandChip band={s.band} modes={s.modes} />
         <span className="muted">{tp('slots.hours', (s.endMs - s.startMs) / SLOT_MS / 2, { h: fmtH((s.endMs - s.startMs) / SLOT_MS / 2) })}</span>
       </div>
       <div className="slot-when">{fmtSpan(s.startMs, s.endMs, tz, suffix)}</div>

@@ -79,6 +79,19 @@ async function signup(callsign: string) {
   const c = v.cookies[0];
   return { res: v, cookie: `${c.name}=${c.value}` };
 }
+/** full login: password, then the emailed code; returns the session cookie */
+async function loginFull(callsign: string, password = PW, a: FastifyInstance = app) {
+  const r = await post('/api/auth/login', { callsign, password }, {}, a);
+  expect(r.statusCode, r.body).toBe(200);
+  expect(r.json().needsCode).toBe(true);
+  const binder = r.cookies.find((c) => c.name === 'yota_lc')!;
+  const to = callsign.toLowerCase() === 'admin' ? ADMIN_MAIL : emailOf(callsign);
+  const code = mails(to, 'login').at(-1)!.secret!;
+  const v = await a.inject({ method: 'POST', url: '/api/auth/login/verify', payload: { challenge: r.json().challenge, code }, headers: { cookie: `yota_lc=${binder.value}` } });
+  expect(v.statusCode, v.body).toBe(200);
+  const c = v.cookies.find((x) => x.name === 'yota_sid')!;
+  return `${c.name}=${c.value}`;
+}
 const book = (cookie: string, p: Record<string, unknown>) => app.inject({ method: 'POST', url: '/api/bookings', headers: { cookie }, payload: p });
 const slot = { station: 'YT26YOTA', band: '20m', mode: 'SSB', start: '2026-12-10T10:00:00Z', end: '2026-12-10T11:00:00Z' };
 
@@ -101,7 +114,7 @@ describe('registration + email verification', () => {
     const { res, cookie } = await signup('yu1abc');
     expect(res.json().user).toMatchObject({ callsign: 'YU1ABC', emailVerified: true, email: 'yu1abc@example.org', lang: 'sr-Latn' });
     expect((await app.inject({ url: '/api/me', headers: { cookie } })).json().user.callsign).toBe('YU1ABC');
-    expect((await post('/api/auth/login', { callsign: 'yu1abc', password: PW })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/me', headers: { cookie: await loginFull('yu1abc') } })).json().user.callsign).toBe('YU1ABC');
     expect((await post('/api/auth/login', { callsign: 'YU1ABC', password: 'nope-nope-1' })).statusCode).toBe(401);
   });
   it('code is stored hashed and is a 6-digit zero-padded CSPRNG number', async () => {
@@ -257,7 +270,7 @@ describe('password rules', () => {
   });
   it('change password enforces rules and revokes OTHER sessions, keeping the current one', async () => {
     const a = (await signup('YU1ABC')).cookie;
-    const other = `yota_sid=${(await post('/api/auth/login', { callsign: 'YU1ABC', password: PW })).cookies[0].value}`;
+    const other = await loginFull('YU1ABC');
     expect((await app.inject({ url: '/api/me', headers: { cookie: other } })).json().user).not.toBeNull();
     expect((await post('/api/me/password', { current: PW, next: 'password123' }, { cookie: a })).json().error).toBe('password_common');
     expect((await post('/api/me/password', { current: 'wrong-wrong-1', next: 'brand-new-pass-1' }, { cookie: a })).json().error).toBe('wrong_current_password');
@@ -436,7 +449,7 @@ describe('bookings', () => {
     const b = (await signup('YU1BBB')).cookie;
     const adm = await adminSignup();
     const created = (await book(a, slot)).json().bookings as { id: number }[];
-    expect((await app.inject({ method: 'DELETE', url: `/api/bookings/${created[0].id}`, headers: { cookie: b } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'DELETE', url: `/api/bookings/${created[0].id}`, headers: { cookie: b } })).statusCode).toBe(404); // same answer as a missing id
     expect((await app.inject({ method: 'DELETE', url: `/api/bookings/${created[0].id}`, headers: { cookie: a } })).statusCode).toBe(200);
     const left = (await app.inject({ url: '/api/my/bookings', headers: { cookie: a } })).json().bookings;
     expect(left).toHaveLength(1);

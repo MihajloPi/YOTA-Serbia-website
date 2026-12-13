@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useLayoutEffect } from 'react';
+import { StrictMode, useEffect, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, Route, Routes, Navigate, useLocation } from 'react-router-dom';
 import './theme';
@@ -17,6 +17,7 @@ import { MySlots } from './pages/MySlots';
 import { AdminPage } from './pages/AdminPage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
+import { CookieDetails, CookieNotice } from './components/CookieNotice';
 
 const TITLES: Record<string, Key> = {
   '/login': 'auth.login', '/verify-email': 'verify.title', '/reset-password': 'reset.title',
@@ -27,6 +28,7 @@ function Shell() {
   const { pathname } = useLocation();
   const { ready, error, config, user } = useApp();
   const { t } = useI18n();
+  const [cookies, setCookies] = useState(false);
   // a new page starts at the top (the calendar scrolls only its own grid)
   useLayoutEffect(() => { window.scrollTo(0, 0); }, [pathname]);
   useEffect(() => {
@@ -66,8 +68,13 @@ function Shell() {
       </main>
       <footer className="site-footer">
         <Slot name="FooterArt" />
-        <div className="container">{t('footer.text', { year: config?.year ?? '', callsigns: config?.callsigns.join(' / ') ?? '' })}</div>
+        <div className="container">
+          {t('footer.text', { year: config?.year ?? '', callsigns: config?.callsigns.join(' / ') ?? '' })}{' '}
+          <button type="button" className="linkbtn footer-link" onClick={() => setCookies(true)}>{t('cookie.footer')}</button>
+        </div>
       </footer>
+      <CookieNotice onMore={() => setCookies(true)} />
+      {cookies && <CookieDetails onClose={() => setCookies(false)} />}
     </>
   );
 }

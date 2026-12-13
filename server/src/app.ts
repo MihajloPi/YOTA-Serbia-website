@@ -93,13 +93,24 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
       writeIp: new Limiter(limits.apiWriteIpPerMin, 60_000, now),
       pwChange: new Limiter(limits.pwChangeFail, 15 * 60_000, now),
       logUpload: new Limiter(limits.logUploadsPerHour, 3600_000, now),
+      loginMailAccount: new Limiter(limits.loginMailPerAccountPerHour, 3600_000, now),
+      loginMailIp: new Limiter(limits.loginMailIpPer15m, 15 * 60_000, now),
+      loginMailAddress: new Limiter(limits.loginMailPerAddressPerHour, 3600_000, now),
+      loginMailDay: new Limiter(limits.loginMailPerDay, 24 * 3600_000, now),
     },
   };
 
   await app.register(compress, { threshold: 1024 });
   await app.register(cookie);
   // clients never send anything meaningful: keep inbound frames tiny
-  await app.register(websocket, { options: { maxPayload: 1024 } });
+  await app.register(websocket, {
+    options: { maxPayload: 1024 },
+    // an oversize or broken frame is the client's problem: one short warning, no stack trace at error level
+    errorHandler: (err, socket, req) => {
+      req.log.warn({ code: (err as { code?: string }).code }, `websocket closed: ${err.message}`);
+      socket.terminate();
+    },
+  });
 
   // JSON parser: an empty body with a JSON content-type is allowed (e.g. DELETE); bad JSON -> 400 invalid_json.
   app.removeContentTypeParser('application/json');
@@ -142,8 +153,10 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
     return reply.code(status).send(known);
   });
 
+  // Decided by the MATCHED route, never by the raw URL (a percent-encoded path such as /%61pi/... must not slip past).
+  const isApiRoute = (req: { routeOptions?: { url?: string } }) => (req.routeOptions?.url ?? '').startsWith('/api/');
   app.addHook('onRequest', async (req, reply) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && req.url.startsWith('/api/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && isApiRoute(req)) {
       const wait = ctx.limiters.writeIp.hit(req.ip);
       if (wait)
         return reply
@@ -157,7 +170,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   app.addHook('preValidation', async (req, reply) => {
     // The gallery upload takes raw bytes as application/octet-stream (cross-site forms cannot send that type).
     if (req.routeOptions.config && (req.routeOptions.config as { rawUpload?: boolean }).rawUpload) return;
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.url.startsWith('/api/') && req.body !== undefined) {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && isApiRoute(req) && req.body !== undefined) {
       if (!String(req.headers['content-type'] ?? '').startsWith('application/json'))
         return reply.code(415).send({ error: 'unsupported_media_type', message: 'Use application/json.' });
     }
@@ -208,7 +221,10 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   const serveSpa = !!webRoot && existsSync(webRoot);
   if (serveSpa) await app.register(fastifyStatic, { root: webRoot!, wildcard: false, index: ['index.html'] });
   app.setNotFoundHandler((req, reply) => {
-    if (serveSpa && req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+    // only extension-less routes are SPA routes; a missing file (/assets/x.js, /favicon.ico, /x.png) is a real 404
+    const path = req.url.split('?')[0];
+    const fileLike = /\.[A-Za-z0-9]+$/.test(path) || path.startsWith('/assets/');
+    if (serveSpa && (req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/api/') && !fileLike) return reply.sendFile('index.html');
     return reply.code(404).send({ error: 'not_found', message: 'Not found.' });
   });
   return { app, ctx, db };

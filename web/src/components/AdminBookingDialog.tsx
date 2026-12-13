@@ -7,6 +7,7 @@ import { useErrorText } from '../lib/errors';
 import { useTerm } from '../lib/terms';
 import { toIsoUtc } from '../lib/time';
 import type { Span } from '../lib/spans';
+import { ModePicker } from './ModePicker';
 
 const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, '0')}:${i % 2 ? '30' : '00'}`);
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -25,7 +26,7 @@ export function AdminBookingDialog({ draft, onClose }: { draft: AdminDraft; onCl
   const [userId, setUserId] = useState('');
   const [station, setStation] = useState(span?.station ?? draft.station);
   const [band, setBand] = useState(span?.band ?? config!.bands[0]);
-  const [mode, setMode] = useState(span?.mode ?? config!.modes[0]);
+  const [modes, setModes] = useState<string[]>(span?.modes ?? [config!.modes[0]]);
   const [d1, setD1] = useState(dayOf(draft.startMs));
   const [t1, setT1] = useState(timeOf(draft.startMs));
   const [d2, setD2] = useState(dayOf(draft.endMs));
@@ -54,10 +55,11 @@ export function AdminBookingDialog({ draft, onClose }: { draft: AdminDraft; onCl
     if (busy) return;
     if (!userId) { setErr(t('err.invalid_user')); return; }
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) { setErr(t('err.invalid_time')); return; }
+    if (modes.length === 0) { setErr(t('book.pickMode')); return; }
     setBusy(true); setErr(null);
-    const p: BookingInput = { userId: Number(userId), station, band, mode, start: toIsoUtc(startMs), end: toIsoUtc(endMs), note };
+    const p: BookingInput = { userId: Number(userId), station, band, modes, start: toIsoUtc(startMs), end: toIsoUtc(endMs), note };
     try {
-      const noteOnly = span && span.station === station && span.band === band && span.mode === mode &&
+      const noteOnly = span && span.station === station && span.band === band && span.modes.join('+') === modes.join('+') &&
         span.startMs === startMs && span.endMs === endMs && users.find((u) => String(u.id) === userId)?.callsign === span.callsign;
       if (noteOnly) updateBookings([], (await api.adminSetNote(span.ids, note)).bookings);
       else {
@@ -69,7 +71,7 @@ export function AdminBookingDialog({ draft, onClose }: { draft: AdminDraft; onCl
     } catch (ex) { setErr(errText(ex)); setBusy(false); }
   }
   async function remove() {
-    if (!span || !confirm(t('admin.confirmDeleteBooking', { callsign: span.callsign, station: span.station, band: term(span.band), mode: term(span.mode) }))) return;
+    if (!span || !confirm(t('admin.confirmDeleteBooking', { callsign: span.callsign, station: span.station, band: term(span.band), mode: span.modes.map(term).join('+') }))) return;
     setBusy(true); setErr(null);
     try { await api.cancel(span.ids); removeIds(span.ids); toast(t('admin.bookingDeleted')); onClose(); }
     catch (ex) { setErr(errText(ex)); setBusy(false); }
@@ -101,25 +103,18 @@ export function AdminBookingDialog({ draft, onClose }: { draft: AdminDraft; onCl
           </select>
         </div>
         <div className="field">
-          <label htmlFor="ab-station">{t('book.callsign')}</label>
+          <label htmlFor="ab-station">{t('book.station', { callsigns: config!.callsigns.join(' / ') })}</label>
           <select id="ab-station" value={station} onChange={(e) => setStation(e.target.value)}>
             {config!.callsigns.map((c) => <option key={c}>{c}</option>)}
           </select>
         </div>
-        <div className="grid two">
-          <div className="field">
-            <label htmlFor="ab-band">{t('book.band')}</label>
-            <select id="ab-band" value={band} onChange={(e) => setBand(e.target.value)}>
-              {config!.bands.map((b) => <option key={b} value={b}>{term(b)}</option>)}
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor="ab-mode">{t('book.mode')}</label>
-            <select id="ab-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
-              {config!.modes.map((m) => <option key={m} value={m}>{term(m)}</option>)}
-            </select>
-          </div>
+        <div className="field">
+          <label htmlFor="ab-band">{t('book.band')}</label>
+          <select id="ab-band" value={band} onChange={(e) => setBand(e.target.value)}>
+            {config!.bands.map((b) => <option key={b} value={b}>{term(b)}</option>)}
+          </select>
         </div>
+        <ModePicker value={modes} onChange={setModes} />
         {when('ab-s', 'start', d1, setD1, t1, setT1)}
         {when('ab-e', 'end', d2, setD2, t2, setT2)}
         <div className="field">

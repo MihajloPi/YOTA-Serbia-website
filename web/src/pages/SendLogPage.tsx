@@ -4,7 +4,8 @@ import { api, type LogEntry, type LogStatus } from '../lib/api';
 import { useApp } from '../lib/state';
 import { useI18n } from '../i18n';
 import { useErrorText } from '../lib/errors';
-import { fmtDateTime, fmtLocalRange, fmtUtcRange } from '../lib/time';
+import { fmtDateTime, fmtLocalRange, fmtUtcRange, zoneTag } from '../lib/time';
+import { useZoneLabel } from '../lib/zone';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
@@ -12,6 +13,7 @@ const MAX_BYTES = 5 * 1024 * 1024;
 export function SendLogPage() {
   const { user, config, tz, localTz } = useApp();
   const { t } = useI18n();
+  const zone = useZoneLabel();
   const errText = useErrorText();
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [status, setStatus] = useState<LogStatus | null>(null);
@@ -67,7 +69,7 @@ export function SendLogPage() {
                   <span className="mono slot-station">{s.station}</span>
                   <span>{fmtUtcRange(Date.parse(s.start), Date.parse(s.end))}</span>
                   <b>{t('log.deadline', { time: `${fmtDateTime(Date.parse(s.deadline), 'UTC')} UTC` })}</b>
-                  <span className="muted">{fmtLocalRange(Date.parse(s.start), Date.parse(s.end), localTz)} · {t('log.deadline', { time: fmtDateTime(Date.parse(s.deadline), localTz) })}</span>
+                  <span className="muted">{fmtLocalRange(Date.parse(s.start), Date.parse(s.end), localTz)} · = {fmtDateTime(Date.parse(s.deadline), localTz)} ({zoneTag(localTz, Date.parse(s.deadline))})</span>
                 </li>
               ))}
             </ul>
@@ -108,7 +110,7 @@ export function SendLogPage() {
                       <span className="pill">{l.forwarded ? t('log.forwarded') : t('log.received')}</span>
                     </div>
                     <div className="mono note-text">{l.filename}</div>
-                    <div className="muted">{fmtDateTime(Date.parse(l.createdAt), tz)} · {t('log.qsos', { n: l.qsos })} · {Math.ceil(l.size / 1024)} kB</div>
+                    <div className="muted">{fmtDateTime(Date.parse(l.createdAt), tz)} {zone.full} · {t('log.qsos', { n: l.qsos })} · {Math.ceil(l.size / 1024)} kB</div>
                     {l.note && <div className="note-text">{l.note}</div>}
                   </li>
                 ))}

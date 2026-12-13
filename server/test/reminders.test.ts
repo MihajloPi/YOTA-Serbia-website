@@ -205,7 +205,10 @@ describe('coverage by uploads, strikes and ban', () => {
     const input = { station: 'YT26YOTA', band: '20m', mode: 'SSB', userId: u.id, start: iso(START + 500 * H), end: iso(START + 501 * H) };
     expect((await post('/api/admin/bookings', input, adm.cookie)).json().error).toBe('user_banned');
     expect((await upload(u.cookie)).statusCode).toBe(201);
-    expect((await post('/api/auth/login', { callsign: 'YU1AAA', password: PW })).json().user.banned).toBe(true);
+    const lg = await post('/api/auth/login', { callsign: 'YU1AAA', password: PW });
+    const cookieLc = `yota_lc=${lg.cookies.find((c) => c.name === 'yota_lc')!.value}`;
+    const vr = await app.inject({ method: 'POST', url: '/api/auth/login/verify', payload: { challenge: lg.json().challenge, code: mails('login', emailOf('YU1AAA')).at(-1)!.secret }, headers: { cookie: cookieLc } });
+    expect(vr.json().user.banned).toBe(true);
     const users = (await app.inject({ url: '/api/admin/users', headers: { cookie: adm.cookie } })).json().users;
     expect(users.find((x: { id: number }) => x.id === u.id)).toMatchObject({ banned: true, strikes: 3 });
     expect((await post(`/api/admin/users/${u.id}/unban`, {}, u.cookie)).statusCode).toBe(403);
@@ -244,11 +247,12 @@ describe('email language and the auto-generated note', () => {
       const all = {
         verificationEmail: emails.verificationEmail('a@b.rs', 'YU1AAA', '123456', lang, site),
         resetEmail: emails.resetEmail('a@b.rs', 'YU1AAA', `${SITE}/reset-password?token=x`, lang, site),
-        bookingEmail: emails.bookingEmail('a@b.rs', { callsign: 'YU1AAA', station: 'YT26YOTA', band: '20m', mode: 'SSB', startMs: START, endMs: START + H, lockHours: 12 }, `${SITE}/my-slots`, lang, site),
+        bookingEmail: emails.bookingEmail('a@b.rs', { callsign: 'YU1AAA', station: 'YT26YOTA', band: '20m', modes: ['SSB', 'CW'], startMs: START, endMs: START + H, lockHours: 12 }, `${SITE}/my-slots`, lang, site),
         logNotificationEmail: emails.logNotificationEmail('a@b.rs', { ...s, note: '', filename: 'a.adi', qsos: 1, size: 3, content: Buffer.from('abc') }, `${SITE}/admin`, lang, site),
         logReminderEmail: emails.logReminderEmail('a@b.rs', { ...s, stage: 3, deadlineMs: START + 49 * H, hoursLeft: 1 }, `${SITE}/send-log`, lang, site),
         strikeEmail: emails.strikeEmail('a@b.rs', { ...s, strikes: 1 }, `${SITE}/send-log`, lang, site),
         startReminderEmail: emails.startReminderEmail('a@b.rs', { ...s, bands: ['20m'], modes: ['SSB'] }, `${SITE}/my-slots`, lang, site),
+        loginCodeEmail: emails.loginCodeEmail('a@b.rs', 'YU1AAA', '123456', 10, `${SITE}/login?forgot=1`, lang, site),
         banEmail: emails.banEmail('a@b.rs', 'YU1AAA', `${SITE}/send-log`, lang, site),
         banAdminEmail: emails.banAdminEmail('a@b.rs', 'YU1AAA', 2, `${SITE}/admin`, lang, site),
       };
@@ -414,7 +418,8 @@ describe('cancellation lock', () => {
     const made = await book(u.cookie, 40);
     expect(made.statusCode).toBe(201);
     expect((await cancel(u.cookie, ids(made))).json().error).toBe('cancel_locked');
-    expect(mails('booking')[0].text).toContain('until 12 hours before each block starts');
+    expect(mails('booking')[0].text).toContain('starts in less than 12 hours, so you cannot cancel or shorten it yourself');
+    expect(mails('booking')[0].text).not.toContain('You can cancel or shorten');
     await app.close();
     await make({ config: { ...config, cancelLockHours: 0.5 } });
     expect((await cancel(u.cookie, ids(made))).statusCode).toBe(200);

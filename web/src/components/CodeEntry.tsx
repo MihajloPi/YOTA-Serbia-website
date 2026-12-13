@@ -5,8 +5,13 @@ import { useErrorText } from '../lib/errors';
 import { useI18n } from '../i18n';
 
 /** Enter the 6-digit emailed code; "send a new code" is rate limited by a visible 60 s countdown. */
-export function CodeEntry({ callsign, email, pendingToken, admin = false, initialWait = 60, onVerified, onBack }: {
+export function CodeEntry({ callsign, email, pendingToken, admin = false, initialWait = 60, onVerified, onBack, verifyFn, resendFn, intro, label, hint, resentText, extra }: {
   callsign: string; email: string; pendingToken?: string; admin?: boolean; initialWait?: number; onVerified: (u: User) => void; onBack?: () => void;
+  /** login codes use their own endpoints (challenge token + cookie); defaults are the sign-up verification endpoints */
+  verifyFn?: (code: string) => Promise<User>;
+  resendFn?: () => Promise<{ resendAfter: number; sent?: boolean }>;
+  intro?: string;
+  label?: string; hint?: string; resentText?: string; extra?: string;
 }) {
   const { t } = useI18n();
   const errText = useErrorText();
@@ -22,30 +27,31 @@ export function CodeEntry({ callsign, email, pendingToken, admin = false, initia
     if (busy) return;
     setBusy(true); setErr(null); setInfo(null);
     try {
-      const r = await api.verify(callsign, code.replace(/\s/g, ''), pendingToken);
-      onVerified(r.user);
+      const clean = code.replace(/\s/g, '');
+      onVerified(verifyFn ? await verifyFn(clean) : (await api.verify(callsign, clean, pendingToken)).user);
     } catch (ex) {
       setErr(errText(ex));
-      if (ex instanceof ApiError && (ex.code === 'code_locked' || ex.code === 'code_expired')) setCode('');
+      if (ex instanceof ApiError && (ex.code === 'code_locked' || ex.code === 'code_expired' || ex.code === 'invalid_code')) setCode('');
       setBusy(false);
     }
   }
   async function resend() {
     setErr(null); setInfo(null);
     try {
-      const r = await api.resend(callsign, pendingToken);
+      const r = resendFn ? await resendFn() : await api.resend(callsign, pendingToken);
       wait.start(r.resendAfter);
-      setInfo(t('verify.resent'));
+      if (!('sent' in r) || r.sent !== false) setInfo(resentText ?? t('verify.resent'));
     } catch (ex) { setErr(errText(ex)); }
   }
   return (
     <form onSubmit={submit} noValidate>
-      <p>{admin ? t('verify.introAdmin') : t('verify.intro', { email })}</p>
+      <p>{intro ?? (admin ? t('verify.introAdmin') : t('verify.intro', { email }))}</p>
       <div className="field">
-        <label htmlFor="code">{t('verify.code')}</label>
-        <input id="code" className="code-input" value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d\s]/g, '').slice(0, 7))}
-          inputMode="numeric" pattern="[0-9]*" autoComplete="one-time-code" maxLength={7} required placeholder="000000" />
-        <p className="hint">{t('verify.hint')}</p>
+        <label htmlFor="code">{label ?? t('verify.code')}</label>
+        <input id="code" className="code-input" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          inputMode="numeric" pattern="[0-9]*" autoComplete="one-time-code" required placeholder="000000" autoFocus />
+        <p className="hint">{hint ?? t('verify.hint')}</p>
+        {extra && <p className="hint">{extra}</p>}
       </div>
       {err && <div className="alert error" role="alert">{err}</div>}
       {info && <div className="alert ok" role="status">{info}</div>}

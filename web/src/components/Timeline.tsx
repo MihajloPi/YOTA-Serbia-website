@@ -2,10 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useApp, useNow } from '../lib/state';
 import { useI18n } from '../i18n';
 import { mergeSpans, layoutLanes, type Span } from '../lib/spans';
-import { chipStyle } from '../lib/bands';
+import { bandColor, stripeStyle } from '../lib/bands';
 import { useTerm } from '../lib/terms';
+import { useZoneLabel } from '../lib/zone';
+import { utcOffsetLabel, sameLocalDay } from '../lib/time';
 import { eventBounds } from '../lib/eventWindow';
-import { SLOT_MS, addDays, fmtDate, fmtSpan, fmtTime, isoDay, fromIsoDay, toIsoUtc, dayStart } from '../lib/time';
+import { SLOT_MS, addDays, fmtDate, fmtSpan, fmtTime, isoDay, fromIsoDay, dayStart } from '../lib/time';
+import { nowMs } from '../lib/clock';
 
 function useMedia(q: string): boolean {
   const [m, setM] = useState(() => window.matchMedia(q).matches);
@@ -55,10 +58,23 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
   const minDay = isoDay(startMs, tz);
   const maxDay = isoDay(endMs - 1, tz);
   const clampDay = (d: string) => (d < minDay ? minDay : d > maxDay ? maxDay : d);
-  const todayDay = () => isoDay(Math.min(Math.max(Date.now(), startMs), endMs - 1), tz);
+  const todayDay = () => isoDay(Math.min(Math.max(nowMs(), startMs), endMs - 1), tz);
   const [viewDay, setViewDay] = useState(() => initialDay ?? todayDay());
   const day = clampDay(viewDay);
   const first = fromIsoDay(day, tz);
+  // Switching UTC/Local while looking at today must still show today (the date string alone would stay put and may no longer be today)
+  const seen = useRef({ tz, today: false });
+  if (seen.current.tz === tz) {
+    const t0 = nowMs();
+    seen.current.today = Array.from({ length: days }).some((_, i) => sameLocalDay(addDays(first, i, tz), t0, tz));
+  }
+  useEffect(() => {
+    if (seen.current.tz === tz) return;
+    const wasToday = seen.current.today;
+    seen.current = { tz, today: wasToday };
+    if (wasToday) setViewDay(todayDay());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tz]);
 
   const [anchor, setAnchor] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -94,20 +110,20 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
     return cols;
   }, [first, days, tz]);
 
-  const spans = useMemo(() => mergeSpans(bookings.filter((b) => b.station === station)), [bookings, station]);
+  const spans = useMemo(() => mergeSpans(bookings.filter((b) => b.station === station), config!.modes), [bookings, station, config]);
   const busyOther = useMemo(
-    () => (user ? mergeSpans(bookings.filter((b) => b.callsign === user.callsign && b.station !== station)) : []),
-    [bookings, station, user],
+    () => (user ? mergeSpans(bookings.filter((b) => b.callsign === user.callsign && b.station !== station), config!.modes) : []),
+    [bookings, station, user, config],
   );
 
   // Scroll the grid (never the page): to now when today is visible, else to the first booking of the day (or 07:00).
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const t0 = Date.now();
+    const t0 = nowMs();
     let target: number;
-    const todayCol = columns.find((c) => t0 >= c && t0 < addDays(c, 1, tz));
-    if (todayCol !== undefined) target = (t0 - todayCol) / SLOT_MS - 2;
+    const todayCol = columns.find((c) => sameLocalDay(c, t0, tz));
+    if (todayCol !== undefined) target = Math.max(0, (t0 - todayCol) / SLOT_MS) - 2;
     else {
       const c = columns[0];
       const firstBooking = spans.find((s) => s.endMs > c && s.startMs < addDays(c, 1, tz));
@@ -279,8 +295,15 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
   const selHi = selFrom !== null ? Math.max(selFrom, hover ?? selFrom) : null;
   const title = days === 1 ? fmtDate(first, tz) : `${fmtDate(first, tz)} - ${fmtDate(lastCol, tz)}`;
   const hours = Array.from({ length: 24 }, (_, h) => h);
-  const tzLabel = tz === 'UTC' ? 'UTC' : t('tz.local').toLowerCase();
+  const zone = useZoneLabel();
+  const tzLabel = zone.short;
 
+  /** Start of a booking: this slot's start. Second tap: the booking ENDS when this slot ends (09:00 slot -> 09:30). No raw timestamps. */
+  const slotLabel = (s: number) => {
+    const asEnd = anchor !== null && s >= anchor;
+    const at = asEnd ? s + SLOT_MS : s;
+    return `${asEnd ? t('cal.endAt') : t('cal.startAt')} ${fmtDate(at, tz)} ${fmtTime(at, tz)} ${zone.full}`;
+  };
   const perColumn = columns.map((c) => {
     const cEnd = addDays(c, 1, tz);
     const clip = <T extends Span>(list: T[]) => list.filter((s) => s.endMs > c && s.startMs < cEnd)
@@ -306,24 +329,29 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
       </div>
       <details className="help-details"><summary>{t('cal.helpTitle')}</summary><p>{t('cal.help')}</p></details>
       {/* fixed height: nothing here may ever move the grid between a press and its release (or between two taps) */}
-      <div className="cal-status" role="status">
-        {selFrom !== null && (
-          <>
-            <span>
-              {coarse ? t('cal.helpAnchorTouch') : t('cal.helpAnchor')}{' '}
-              <b>{fmtSpan(selLo!, selHi! + SLOT_MS, tz, tzLabel)}</b>
-            </span>
-            <button type="button" className="btn small" onClick={clearSelection}>{t('cal.clearSel')}</button>
-          </>
-        )}
-        {msg && <span className="status-msg" role="alert">{msg}</span>}
-        {selFrom === null && !msg && <span>{t('cal.helpShort')}</span>}
+      <div className="cal-status">
+        <span>{t('cal.helpShort')}</span>
       </div>
       <div className={`tl${selFrom !== null ? ' selecting' : ''}`} style={{ ['--row' as string]: `${ROW}px` }}>
+        {/* hints and errors sit on the grid itself, so they are on screen whenever the grid is */}
+        {(selFrom !== null || msg) && (
+          <div className="tl-hint" role="status">
+            {selFrom !== null && (
+              <>
+                <span>
+                  {coarse ? t('cal.helpAnchorTouch') : t('cal.helpAnchor')}{' '}
+                  <b>{fmtSpan(selLo!, selHi! + SLOT_MS, tz, zone.full)}</b>
+                </span>
+                <button type="button" className="btn small" onClick={clearSelection}>{t('cal.clearSel')}</button>
+              </>
+            )}
+            {msg && <span className="status-msg" role="alert">{msg}</span>}
+          </div>
+        )}
         <div className="tl-scroll" ref={scroller} tabIndex={-1}>
           <div className="tl-head" style={{ gridTemplateColumns: template, minWidth }}>
-            <div className="tl-corner">{tzLabel}</div>
-            {perColumn.map(({ c, cEnd }) => <div key={c} className={now >= c && now < cEnd ? 'today' : ''}>{fmtDate(c, tz)}</div>)}
+            <div className="tl-corner" title={zone.full}>{tz === 'UTC' ? 'UTC' : utcOffsetLabel(tz, now)}</div>
+            {perColumn.map(({ c, cEnd }) => <div key={c} className={sameLocalDay(c, now, tz) ? 'today' : ''}>{fmtDate(c, tz)}</div>)}
           </div>
           <div className="tl-body" ref={body} style={{ gridTemplateColumns: template, minWidth }}
             onContextMenu={(e) => { if (coarse) e.preventDefault(); }}
@@ -349,7 +377,7 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
                         style={{ top: i * ROW }}
                         aria-disabled={dis || undefined}
                         tabIndex={s === tabSlot ? 0 : -1}
-                        aria-label={`${anchor === null ? t('cal.startAt') : t('cal.endAt')} ${fmtDate(s, tz)} ${fmtTime(s, tz)} ${tzLabel}, ${toIsoUtc(s)}`}
+                        aria-label={slotLabel(s)}
                         onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } tap(s); }}
                         onPointerEnter={() => setHover(s)}
                         onFocus={() => setHover(s)}
@@ -366,19 +394,24 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
                     const own = !!user && l.callsign === user.callsign;
                     const rows = (l.endMs - l.startMs) / SLOT_MS;
                     const style = {
-                      ...chipStyle(l.band, l.mode),
+                      ['--chip' as string]: bandColor(l.band),
                       top: ((l.startMs - c) / SLOT_MS) * ROW + 1,
                       height: rows * ROW - 2,
                       left: `calc(${(l.lane / l.lanes) * 100}% + 1px)`,
                       width: `calc(${100 / l.lanes}% - 2px)`,
                     };
-                    const label = `${l.callsign} ${term(l.band)} ${term(l.mode)}, ${fmtSpan(l.orig.startMs, l.orig.endMs, tz, tzLabel)}${own ? `, ${t('cal.yours')}` : ''}${l.note ? `, ${t('note.label')}: ${l.note}` : ''}`;
+                    const label = `${l.callsign} ${term(l.band)} ${l.modes.map(term).join(' + ')}, ${fmtSpan(l.orig.startMs, l.orig.endMs, tz, zone.full)}${own ? `, ${t('cal.yours')}` : ''}${l.note ? `, ${t('note.label')}: ${l.note}` : ''}`;
                     return (
-                      <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}`} style={style} role="group" aria-label={label}>
+                      <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}${l.modes.length > 1 ? ' multi' : ''}`} style={style} role="group" aria-label={label}>
+                        <div className="tl-stripes" aria-hidden="true">
+                          {l.modes.map((m) => <i key={m} style={stripeStyle(l.band, m)} />)}
+                        </div>
                         <button type="button" className="tl-hit" aria-label={t('cal.detailsFor', { label })} title={label}
                           onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onDetails(l.orig); }} />
                         <div className="tl-label">
-                          <b className="bm"><span>{term(l.band)}</span> <span>{term(l.mode)}</span></b>
+                          <b className="bm"><span>{term(l.band)}</span> {l.modes.length > 3
+                            ? <span className="bmode">{t('cal.modesCount', { n: l.modes.length })}</span>
+                            : l.modes.map((m, i) => <span key={m} className="bmode">{i > 0 && <span className="msep" aria-hidden="true">{' · '}</span>}{term(m)}</span>)}</b>
                           <span className="cs">{l.note && <span className="tl-note-mark" aria-hidden="true">{'✎ '}</span>}{l.callsign}</span>
                           {l.note && rows > 2 && <span className="nt">{l.note}</span>}
                         </div>
@@ -390,7 +423,7 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
                       </div>
                     );
                   })}
-                  {now >= c && now < cEnd && <div className="tl-now" style={{ top: ((now - c) / SLOT_MS) * ROW }} aria-hidden="true" />}
+                  {sameLocalDay(c, now, tz) && <div className="tl-now" style={{ top: Math.min(Math.max(0, (now - c) / SLOT_MS), (cEnd - c) / SLOT_MS) * ROW }} aria-hidden="true" />}
                 </div>
               );
             })}

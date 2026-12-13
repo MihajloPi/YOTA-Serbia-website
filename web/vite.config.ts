@@ -2,10 +2,15 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { THEME_INIT_FALLBACK } from './theme-init-fallback';
 
 /** Serves/emits the theme's pre-paint script as /theme-init.js (a classic, same-origin script: CSP safe). */
 function themeInit(): Plugin {
-  const source = () => readFileSync(resolve(__dirname, 'src/theme/theme-init.js'), 'utf8');
+  /** A replacement theme may omit theme-init.js: then the built-in default (web/theme-init-fallback.ts) is served. */
+  const FALLBACK = THEME_INIT_FALLBACK;
+  const source = () => {
+    try { return readFileSync(resolve(__dirname, 'src/theme/theme-init.js'), 'utf8'); } catch { return FALLBACK; }
+  };
   return {
     name: 'theme-init',
     configureServer(server) {

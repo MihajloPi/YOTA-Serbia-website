@@ -52,6 +52,10 @@ export interface Limits {
   apiWriteIpPerMin: number; // any state-changing /api request per IP
   pwChangeFail: number; // wrong "current password" per account per 15 min
   logUploadsPerHour: number; // radio log uploads per account
+  loginMailPerAccountPerHour: number; // login code emails per account
+  loginMailIpPer15m: number; // login code emails requested from one IP
+  loginMailPerAddressPerHour: number; // login code emails to one address
+  loginMailPerDay: number; // login code emails in total (keeps the mailbox quota for verification and reset mails)
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -63,4 +67,8 @@ export const DEFAULT_LIMITS: Limits = {
   apiWriteIpPerMin: 240,
   pwChangeFail: 8,
   logUploadsPerHour: 10,
+  loginMailPerAccountPerHour: 6,
+  loginMailIpPer15m: 12,
+  loginMailPerAddressPerHour: 6,
+  loginMailPerDay: 250,
 };

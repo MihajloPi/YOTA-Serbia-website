@@ -32,7 +32,7 @@ async function signup(browser: Browser, callsign: string, viewport?: { width: nu
   await expect(page.locator('.nav button.linklike')).toHaveCount(1); // inside the closed menu on phones
   return { ctx, page };
 }
-const slot = (page: Page, iso: string) => page.locator(`button.tl-slot[aria-label$="${iso}"]`);
+const slot = (page: Page, iso: string) => page.locator(`button.tl-slot[data-slot="${Date.parse(iso)}"]`);
 async function gotoDay(page: Page, day: string) {
   await page.goto('/calendar?station=YT26YOTA');
   await page.locator('#jump').fill(day);

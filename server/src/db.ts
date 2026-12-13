@@ -125,6 +125,43 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (user_id, station_callsign, start_ms)
   );
   `,
+  `
+  -- v6: one operator may hold several modes in the same slot on the same station and band. The old unique
+  -- (year,user,slot) index is dropped (data is untouched); bookingRules.findConflict enforces the rule instead.
+  -- uq_bookings_resource (year,station,band,mode,slot) stays as the hard backstop.
+  DROP INDEX IF EXISTS uq_bookings_user_slot;
+  CREATE INDEX IF NOT EXISTS idx_bookings_user_year_slot ON bookings(event_year, user_id, slot_start_utc);
+  `,
+  `
+  -- v7: e-mailed security code on every login. A challenge is created after a correct password; the session is
+  -- only issued once its code has been entered. Token and binder are stored hashed.
+  CREATE TABLE login_challenges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    binder_hash TEXT NOT NULL,
+    code_hash TEXT NOT NULL,
+    email TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    code_sent_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX idx_login_challenges_user ON login_challenges(user_id);
+  `,
+  `
+  -- v8: a browser that completed the e-mailed code once is remembered (httpOnly cookie, only a hash is stored)
+  CREATE TABLE trusted_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    label TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX idx_trusted_devices_user ON trusted_devices(user_id);
+  `,
 ];
 
 export function openDb(path: string): DB {

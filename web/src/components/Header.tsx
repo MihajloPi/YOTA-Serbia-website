@@ -2,14 +2,15 @@ import { useEffect, useState } from 'react';
 import { NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useApp, useNow } from '../lib/state';
 import { api } from '../lib/api';
-import { fmtTime } from '../lib/time';
+import { fmtDate, fmtTime, isoDay, utcOffsetLabel, zoneTag } from '../lib/time';
+import { skewTooBig } from '../lib/clock';
 import { LANGUAGES, useI18n } from '../i18n';
 import { Slot } from '../lib/themeSlots';
 import { markLangChosen } from '../lib/signin';
 import { ThemeToggle } from './ThemeToggle';
 
 export function Header() {
-  const { user, setUser, tzMode, setTzMode, localTz, connected, config } = useApp();
+  const { user, setUser, tzMode, setTzMode, localTz, connected, config, skewMs } = useApp();
   const { t, lang, setLang } = useI18n();
   const nav = useNavigate();
   const loc = useLocation();
@@ -52,14 +53,15 @@ export function Header() {
       <div className="container header-tools">
         <div className="clocks" role="timer" aria-label={t('clock.label')}>
           <span className="clock" title={t('clock.utcTitle')}><span className="clock-tag">UTC</span> <b>{utc}</b></span>
-          <span className="clock" title={localTz}><span className="clock-tag">{t('clock.local')}</span> <b>{local}</b></span>
+          <span className="clock" title={zoneTag(localTz, now)}><span className="clock-tag">{t('clock.local')}</span> <b>{local}</b> <small className="clock-zone">{utcOffsetLabel(localTz, now)}{isoDay(now, localTz) !== isoDay(now, 'UTC') ? ` · ${fmtDate(now, localTz)}` : ''}</small></span>
+          {skewTooBig(skewMs) && <span className="pill warn" role="status">{t('clock.skew', { min: Math.max(1, Math.round(Math.abs(skewMs) / 60000)) })}</span>}
           <span className="pill" title={connected ? t('live.connected') : t('live.reconnecting')}>
               <span className={`dot${connected ? ' live' : ''}`} />{connected ? t('live.on') : t('live.off')}
           </span>
         </div>
-        <div className="seg" role="group" aria-label={t('tz.group', { zone: localTz })}>
+        <div className="seg" role="group" aria-label={t('tz.group', { zone: zoneTag(localTz, now) })}>
           <button aria-pressed={tzMode === 'utc'} onClick={() => setTzMode('utc')}>UTC</button>
-          <button aria-pressed={tzMode === 'local'} onClick={() => setTzMode('local')} title={localTz}>{t('tz.local')}</button>
+          <button aria-pressed={tzMode === 'local'} onClick={() => setTzMode('local')} title={zoneTag(localTz, now)}>{t('tz.local')}</button>
         </div>
         <ThemeToggle />
         <div className="seg" role="group" aria-label={t('lang.group')}>

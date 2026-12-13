@@ -30,6 +30,10 @@ export interface Ctx {
     writeIp: Limiter;
     pwChange: Limiter;
     logUpload: Limiter;
+    loginMailAccount: Limiter;
+    loginMailIp: Limiter;
+    loginMailAddress: Limiter;
+    loginMailDay: Limiter;
   };
 }
 
