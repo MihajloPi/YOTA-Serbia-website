@@ -89,10 +89,10 @@ describe('several modes per booking', () => {
     const users = (await app.inject({ url: '/api/admin/users', headers: { cookie: adm.cookie } })).json().users;
     expect(users.find((x: { callsign: string }) => x.callsign === 'YU1AAA').blocks).toBe(4); // distinct slots, not rows
   });
-  it('validates: at least one, only configured, at most 6', async () => {
+  it('validates: at least one, only configured', async () => {
     const u = await signup('YU1AAA');
-    for (const [modes, code] of [[[], 'invalid_mode'], [['XXX'], 'invalid_mode'], [['SSB', 5], 'invalid_mode'], [config.modes, 'too_many_modes']] as const) {
-      const r = await book(u.cookie, 40, modes as string[]);
+    for (const [modes, code] of [[[], 'invalid_mode'], [['XXX'], 'invalid_mode'], [['SSB', 5], 'invalid_mode']] as const) {
+      const r = await book(u.cookie, 40, modes as unknown as string[]);
       expect([r.statusCode, r.json().error], JSON.stringify(modes)).toEqual([400, code]);
     }
     expect((await post('/api/bookings', { station: 'YT26YOTA', band: '20m', modes: 'SSB', start: iso(START + 40 * H), end: iso(START + 41 * H) }, u.cookie)).json().error).toBe('invalid_mode');
@@ -825,13 +825,11 @@ describe('several bands per booking, taken combinations, frequencies', () => {
     expect(m.text).toMatch(/Bands: 20m, 40m/);
     expect(m.subject).toContain('20m+40m');
   });
-  it('validates bands and caps the combinations at 12', async () => {
+  it('validates bands; there is no cap on bands x modes', async () => {
     const u = await signup('YU1AAA');
     expect((await bookBands(u.cookie, 40, [], ['SSB'])).json().error).toBe('invalid_band');
     expect((await bookBands(u.cookie, 40, ['99m'], ['SSB'])).json().error).toBe('invalid_band');
-    const big = await bookBands(u.cookie, 40, ['20m', '40m'], ['SSB', 'CW', 'FT8', 'FT4', 'RTTY', 'FM', 'DMR']); // 14
-    expect([big.statusCode, big.json().error]).toEqual([400, 'too_many_modes']); // more than 6 modes is refused first
-    const wide = await bookBands(u.cookie, 40, ['20m', '40m'], ['SSB', 'CW', 'FT8', 'FT4', 'RTTY', 'FM']); // 12 is fine
+    const wide = await bookBands(u.cookie, 40, ['20m', '40m'], ['SSB', 'CW', 'FT8', 'FT4', 'RTTY', 'FM']);
     expect(wide.statusCode, wide.body).toBe(201);
     expect(wide.json().bookings).toHaveLength(2 * 12);
     expect(rowCount()).toBe(24);
@@ -903,6 +901,58 @@ describe('several bands per booking, taken combinations, frequencies', () => {
     const c = (await app.inject({ url: '/api/config' })).json();
     expect(c.bands).toEqual(['20m', '40m']);
     expect(c.bandMhz).toEqual({ '40m': '7' });
+  });
+});
+
+describe('all bands x all modes for the longest booking', () => {
+  it('books, lists, merges, edits, exports and cancels 48 h x every band x every mode, without 400/413', async () => {
+    const { readFileSync } = await import('node:fs');
+    const real = JSON.parse(readFileSync(join(process.cwd(), 'config', 'event.json'), 'utf8'));
+    const bands = real.bands.map((b: string | { name: string }) => (typeof b === 'string' ? b : b.name));
+    await app.close();
+    ({ app, ctx } = await make({ config: validateConfig({ ...config, bands: real.bands, modes: real.modes }) }));
+    const u = await signup('YU1AAA');
+    const adm = await signup('admin');
+    const rowsExpected = 96 * bands.length * real.modes.length;
+    const r = await post('/api/bookings', { station: 'YT26YOTA', bands, modes: real.modes, start: iso(START + 40 * H), end: iso(START + 88 * H) }, u.cookie);
+    expect(r.statusCode, r.body.slice(0, 200)).toBe(201);
+    expect(r.json().bookings).toHaveLength(rowsExpected);
+    expect(rowCount()).toBe(rowsExpected);
+    // another operator: the same station is fully taken, the server names it without blowing up
+    const b = await signup('YU1BBB');
+    const clash = await post('/api/bookings', { station: 'YT26YOTA', bands: [bands[0]], modes: [real.modes[0]], start: iso(START + 40 * H), end: iso(START + 41 * H) }, b.cookie);
+    expect(clash.statusCode).toBe(409);
+    // one merged ICS entry and one CSV line per slot
+    expect(((await app.inject({ url: '/api/calendar/YT26YOTA.ics' })).body.match(/BEGIN:VEVENT/g) ?? []).length).toBe(1);
+    const csv = (await app.inject({ url: '/api/admin/bookings.csv', headers: { cookie: adm.cookie } })).body.trim().split('\n');
+    expect(csv).toHaveLength(1 + 96);
+    // admin edit with every id (big id list, body well over the usual 32 kB) trims to one band
+    const ids = r.json().bookings.map((x: { id: number }) => x.id);
+    const e = await app.inject({ method: 'PUT', url: '/api/admin/bookings', headers: { cookie: adm.cookie }, payload: { userId: u.id, station: 'YT26YOTA', bands: [bands[0]], modes: real.modes, start: iso(START + 40 * H), end: iso(START + 88 * H), note: '', ids } });
+    expect(e.statusCode, e.body.slice(0, 200)).toBe(200);
+    expect(rowCount()).toBe(96 * real.modes.length);
+    // the owner cancels with ONE id per slot; every row of the slot goes
+    const rest = e.json().bookings as { id: number; start: string }[];
+    const perSlot = [...new Map(rest.map((x) => [x.start, x.id])).values()];
+    clock = START; // far from the lock window
+    const del = await post('/api/bookings/cancel', { ids: perSlot }, u.cookie);
+    expect(del.statusCode, del.body.slice(0, 200)).toBe(200);
+    expect(rowCount()).toBe(0);
+  });
+  it('cancelling with every row id of the maximum selection is accepted (id list far over 32 kB)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const real = JSON.parse(readFileSync(join(process.cwd(), 'config', 'event.json'), 'utf8'));
+    const bands = real.bands.map((b: string | { name: string }) => (typeof b === 'string' ? b : b.name));
+    await app.close();
+    ({ app, ctx } = await make({ config: validateConfig({ ...config, bands: real.bands, modes: real.modes }) }));
+    const u = await signup('YU1AAA');
+    const r = await post('/api/bookings', { station: 'YT26YOTA', bands, modes: real.modes, start: iso(START + 40 * H), end: iso(START + 88 * H) }, u.cookie);
+    const ids = r.json().bookings.map((x: { id: number }) => x.id);
+    expect(JSON.stringify({ ids }).length).toBeGreaterThan(32 * 1024);
+    clock = START;
+    const del = await post('/api/bookings/cancel', { ids }, u.cookie);
+    expect(del.statusCode, del.body.slice(0, 200)).toBe(200);
+    expect(rowCount()).toBe(0);
   });
 });
 

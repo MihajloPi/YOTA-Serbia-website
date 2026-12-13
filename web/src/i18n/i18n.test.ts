@@ -76,8 +76,8 @@ describe('dictionaries', () => {
   it('every server error code the client can see has a translation', () => {
     const codes = ['unauthorized', 'forbidden', 'not_found', 'bad_request', 'invalid_json', 'unsupported_media_type', 'payload_too_large', 'internal_error', 'rate_limited', 'bad_credentials',
       'invalid_callsign', 'email_required', 'invalid_email', 'email_taken', 'callsign_taken', 'invalid_password', 'password_too_short', 'password_whitespace', 'password_common', 'password_weak',
-      'email_unverified', 'email_already_verified', 'invalid_code', 'code_expired', 'code_locked', 'invalid_token', 'invalid_lang', 'too_many_combinations', 'invalid_time', 'misaligned', 'out_of_window', 'in_past',
-      'too_long', 'too_many_modes', 'invalid_challenge', 'login_mail_busy', 'invalid_station', 'invalid_band', 'invalid_mode', 'invalid_id', 'invalid_ids', 'conflict_slot', 'conflict_self', 'conflict_operator', 'foreign_callsign',
+      'email_unverified', 'email_already_verified', 'invalid_code', 'code_expired', 'code_locked', 'invalid_token', 'invalid_lang', 'invalid_time', 'misaligned', 'out_of_window', 'in_past',
+      'too_long', 'invalid_challenge', 'login_mail_busy', 'invalid_station', 'invalid_band', 'invalid_mode', 'invalid_id', 'invalid_ids', 'conflict_slot', 'conflict_self', 'conflict_operator', 'foreign_callsign',
       'admin_disabled', 'admin_cannot_book', 'wrong_current_password', 'invalid_user', 'invalid_note', 'invalid_caption', 'unsupported_image', 'invalid_image', 'unsupported_log', 'invalid_log', 'banned', 'user_banned', 'name_required', 'invalid_name', 'cancel_locked'];
     for (const c of codes) for (const d of [en, srLatn, hu]) expect(`err.${c}` in d, c).toBe(true);
   });

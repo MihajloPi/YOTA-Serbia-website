@@ -58,7 +58,6 @@ export function AdminBookingDialog({ draft, onClose }: { draft: AdminDraft; onCl
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) { setErr(t('err.invalid_time')); return; }
     if (bands.length === 0) { setErr(t('book.pickBand')); return; }
     if (modes.length === 0) { setErr(t('book.pickMode')); return; }
-    if (bands.length * modes.length > 12) { setErr(t('err.too_many_combinations')); return; }
     setBusy(true); setErr(null);
     const p: BookingInput = { userId: Number(userId), station, bands, modes, start: toIsoUtc(startMs), end: toIsoUtc(endMs), note };
     try {

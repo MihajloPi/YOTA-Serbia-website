@@ -21,7 +21,7 @@ export function sanitizePrefs(raw: unknown): Prefs {
   if (o.tz === 'utc' || o.tz === 'local') out.tz = o.tz;
   if (typeof o.station === 'string' && STATION.test(o.station)) out.station = o.station;
   if (typeof o.band === 'string' && NAME.test(o.band)) out.band = o.band;
-  if (Array.isArray(o.bands) && o.bands.length <= 6 && o.bands.every((b) => typeof b === 'string' && NAME.test(b))) out.bands = o.bands as string[];
+  if (Array.isArray(o.bands) && o.bands.length <= 40 && o.bands.every((b) => typeof b === 'string' && NAME.test(b))) out.bands = o.bands as string[];
   if (Array.isArray(o.modes) && o.modes.length <= 8 && o.modes.every((m) => typeof m === 'string' && NAME.test(m))) out.modes = o.modes as string[];
   return out;
 }

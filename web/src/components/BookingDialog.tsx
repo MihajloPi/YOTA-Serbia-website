@@ -33,7 +33,6 @@ const pickModes = (valid: string[]): string[] => {
   } catch { /* fall through */ }
   return [pick('lastMode', valid, valid[0])];
 };
-const MAX_COMBOS = 12;
 
 export function BookingDialog({ station, startMs, endMs, onClose }: {
   station: string; startMs: number; endMs: number;
@@ -98,7 +97,6 @@ export function BookingDialog({ station, startMs, endMs, onClose }: {
     if (busy) return;
     if (bands.length === 0) { setErr(t('book.pickBand')); return; }
     if (modes.length === 0) { setErr(t('book.pickMode')); return; }
-    if (combos > MAX_COMBOS) { setErr(t('err.too_many_combinations')); return; }
     if (clashes.length) { setErr(t('book.clash', { list: clashes.join(', ') })); return; }
     setBusy(true); setErr(null);
     try {
@@ -138,14 +136,14 @@ export function BookingDialog({ station, startMs, endMs, onClose }: {
         </div>
         <BandPicker value={bands} onChange={setBands} state={bandState} />
         <ModePicker value={modes} onChange={setModes} state={modeState} />
-        {combos > 1 && <p className={`hint${combos > MAX_COMBOS ? ' bad' : ''}`} role="status">{t('book.combos', { bands: bands.length, modes: modes.length, n: combos, max: MAX_COMBOS })}</p>}
+        {combos > 1 && <p className="hint" role="status">{t('book.combos', { bands: bands.length, modes: modes.length, n: combos })}</p>}
         {clashes.length > 0 && <div className="alert error" role="alert">{t('book.clash', { list: clashes.join(', ') })}</div>}
         <p className="hint">{t('book.rule', { station: st })}</p>
         {user?.banned && <div className="alert error" role="alert">{t('err.banned')}</div>}
         {needsName && <div className="alert error" role="alert">{t('err.name_required')} <Link to="/my-slots">{t('name.go')}</Link></div>}
         <ModalActions error={err}>
           <button type="button" className="btn" onClick={onClose}>{t('common.giveUp')}</button>
-          <button className="btn primary" disabled={busy || user?.banned || needsName || clashes.length > 0 || combos > MAX_COMBOS}>{busy ? t('book.booking') : t('book.confirm')}</button>
+          <button className="btn primary" disabled={busy || user?.banned || needsName || clashes.length > 0}>{busy ? t('book.booking') : t('book.confirm')}</button>
         </ModalActions>
       </form>
     </Modal>

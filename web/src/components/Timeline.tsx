@@ -34,6 +34,12 @@ const LANE_MIN = 72;
 /** A mouse/pen press becomes a drag-select only after moving this far (px). */
 const DRAG_THRESHOLD = 6;
 
+/** One stripe per band x mode; with many (stripes would be hairlines) one per band with the first mode's pattern, at most 8. */
+function stripesOf(bands: string[], modes: string[]): [string, string][] {
+  if (bands.length * modes.length <= 8) return bands.flatMap((b) => modes.map((m): [string, string] => [b, m]));
+  return bands.slice(0, 8).map((b): [string, string] => [b, modes[0]]);
+}
+
 export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
   station: string;
   initialDay?: string;
@@ -405,7 +411,7 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
                     return (
                       <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}${l.modes.length > 1 || l.bands.length > 1 ? ' multi' : ''}`} style={style} role="group" aria-label={label}>
                         <div className="tl-stripes" aria-hidden="true">
-                          {l.bands.flatMap((b) => l.modes.map((m) => <i key={`${b}-${m}`} style={stripeStyle(b, m)} />))}
+                          {stripesOf(l.bands, l.modes).map(([b, m]) => <i key={`${b}-${m}`} style={stripeStyle(b, m)} />)}
                         </div>
                         <button type="button" className="tl-hit" aria-label={t('cal.detailsFor', { label })} title={label}
                           onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onDetails(l.orig); }} />

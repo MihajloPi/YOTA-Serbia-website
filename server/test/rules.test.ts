@@ -134,14 +134,13 @@ describe('several modes per booking', () => {
     expect(r?.conflicts?.[0].modes).toEqual(['SSB']);
     expect(findConflict(rows, { ...base, bands: ['20m'], modes: ['FT8'] })).toBeNull();
   });
-  it('reads bands[] or a single band; caps bands x modes at 12', () => {
+  it('reads bands[] or a single band; no cap on bands x modes', () => {
     expect(readBands(cfg, { band: '20m' })).toEqual({ ok: true, bands: ['20m'] });
     expect(readBands(cfg, { bands: ['40m', '20m', '40m'] })).toEqual({ ok: true, bands: ['20m', '40m'] });
     expect(readBands(cfg, { bands: [] })).toMatchObject({ ok: false });
     expect(readBands(cfg, { bands: ['99m'] })).toMatchObject({ ok: false, error: { code: 'invalid_band' } });
     const wide = validateConfig({ ...cfg, bands: ['1m', '2m', '3m', '4m'], modes: ['a', 'b', 'c', 'd', 'e', 'f'] });
-    expect(readChoice(wide, { bands: wide.bands, modes: wide.modes })).toMatchObject({ ok: false, error: { code: 'too_many_combinations' } });
-    expect(readChoice(wide, { bands: wide.bands.slice(0, 2), modes: wide.modes })).toMatchObject({ ok: true });
+    expect(readChoice(wide, { bands: wide.bands, modes: wide.modes })).toEqual({ ok: true, bands: wide.bands, modes: wide.modes }); // no cap: all x all
   });
   it('config bands may be names or {name, mhz}', () => {
     const c = validateConfig({ ...cfg, bands: ['10m', { name: '20m', mhz: '14' }, { name: 'Satellite' }] });
@@ -173,7 +172,7 @@ describe('several modes per booking', () => {
     expect(readModes(cfg, { modes: 'SSB' })).toMatchObject({ ok: false });
     expect(readModes(cfg, {})).toMatchObject({ ok: false });
     const many = validateConfig({ ...cfg, modes: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] });
-    expect(readModes(many, { modes: many.modes })).toMatchObject({ ok: false, error: { code: 'too_many_modes' } });
+    expect(readModes(many, { modes: many.modes })).toEqual({ ok: true, modes: many.modes });
   });
 });
 

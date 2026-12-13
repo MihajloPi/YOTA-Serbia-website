@@ -5,11 +5,11 @@ import { type Ctx, requireAdmin } from '../ctx';
 import { PASSWORD_MESSAGES, checkPassword, cleanText, hashPassword } from '../auth';
 import { expandSlots, readChoice, validateChoice } from '../bookingRules';
 import { strikeCount } from '../reminders';
-import { SELECT, type Row, publicBooking, toExisting, writeBooking } from './bookings';
+import { BIG_BODY, CANCEL_MAX_IDS, SELECT, type Row, chunked, publicBooking, toExisting, writeBooking } from './bookings';
 
 export const NOTE_MAX = 200;
 /** Admin may edit long merged spans: up to the whole 31-day window. */
-const ADMIN_MAX_BLOCKS = 31 * 48 * 12; // slots x the most modes one booking may hold
+const ADMIN_MAX_BLOCKS = 31 * 48; // 30-minute slots in the whole window; rows = slots x bands x modes (ids capped by CANCEL_MAX_IDS)
 
 function csvCell(v: unknown): string {
   let s = String(v ?? '');
@@ -21,9 +21,9 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
   const { db, cfg } = ctx;
 
   const intIds = (v: unknown): number[] | null =>
-    Array.isArray(v) && v.length > 0 && v.length <= ADMIN_MAX_BLOCKS && v.every((i) => Number.isInteger(i)) ? [...new Set(v as number[])] : null;
+    Array.isArray(v) && v.length > 0 && v.length <= CANCEL_MAX_IDS && v.every((i) => Number.isInteger(i)) ? [...new Set(v as number[])] : null;
   const rowsById = (ids: number[]) =>
-    db.prepare(`${SELECT} WHERE b.event_year = ? AND b.id IN (${ids.map(() => '?').join(',')})`).all(cfg.year, ...ids) as Row[];
+    chunked(ids, (part) => db.prepare(`${SELECT} WHERE b.event_year = ? AND b.id IN (${part.map(() => '?').join(',')})`).all(cfg.year, ...part) as Row[]);
 
   /** Create (ids = []) or replace (ids) a booking for any operator. Past times allowed, window and conflict rules apply. */
   function saveBooking(req: FastifyRequest, reply: FastifyReply, replace: boolean) {
@@ -77,11 +77,11 @@ export function adminRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.code(replace ? 200 : 201).send({ bookings: res.created, removedIds: ids });
   }
 
-  app.post('/api/admin/bookings', async (req, reply) => saveBooking(req, reply, false));
-  app.put('/api/admin/bookings', async (req, reply) => saveBooking(req, reply, true));
+  app.post('/api/admin/bookings', { bodyLimit: BIG_BODY }, async (req, reply) => saveBooking(req, reply, false));
+  app.put('/api/admin/bookings', { bodyLimit: BIG_BODY }, async (req, reply) => saveBooking(req, reply, true));
 
   // Add, edit or delete (empty string) the note of a booking span.
-  app.post('/api/admin/bookings/note', async (req, reply) => {
+  app.post('/api/admin/bookings/note', { bodyLimit: BIG_BODY }, async (req, reply) => {
     if (!requireAdmin(ctx, req, reply)) return reply;
     const b = (req.body ?? {}) as Record<string, unknown>;
     const ids = intIds(b.ids);

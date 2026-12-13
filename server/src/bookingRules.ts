@@ -3,10 +3,7 @@ import { fmtRangeUtc } from './format';
 
 export const SLOT_MS = 30 * 60 * 1000;
 export const MAX_BLOCKS_PER_REQUEST = 96; // 48 hours
-/** One booking may hold at most this many modes (rows = blocks x modes). */
-export const MAX_MODES = 6;
 /** Bands x modes of one booking: each combination is one row per 30-minute block. */
-export const MAX_COMBINATIONS = 12;
 
 export type RuleCode =
   | 'invalid_time'
@@ -17,8 +14,6 @@ export type RuleCode =
   | 'invalid_station'
   | 'invalid_band'
   | 'invalid_mode'
-  | 'too_many_modes'
-  | 'too_many_combinations'
   | 'conflict_slot'
   | 'conflict_self'
   | 'conflict_operator';
@@ -93,15 +88,14 @@ export function validateChoice(cfg: EventConfig, station: unknown, band?: unknow
 
 /**
  * Modes of a request: `modes` (array) or, for older clients, a single `mode`. Validated against the config,
- * de-duplicated and returned in config order. At least one, at most MAX_MODES.
+ * de-duplicated and returned in config order. At least one; any number up to every mode in the config.
  */
 export function readModes(cfg: EventConfig, body: { mode?: unknown; modes?: unknown }): Result<{ modes: string[] }> {
   const bad = (code: RuleCode, message: string): { ok: false; error: RuleError } => ({ ok: false, error: { code, message, status: 400 } });
   const raw = body.modes !== undefined && body.modes !== null ? body.modes : body.mode !== undefined && body.mode !== null ? [body.mode] : [];
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return bad('invalid_mode', 'Choose at least one mode.');
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 1000) return bad('invalid_mode', 'Choose at least one mode.');
   if (!raw.every((m) => typeof m === 'string' && cfg.modes.includes(m))) return bad('invalid_mode', 'Unknown mode.');
   const modes = cfg.modes.filter((m) => raw.includes(m));
-  if (modes.length > MAX_MODES) return bad('too_many_modes', `At most ${MAX_MODES} modes per booking.`);
   return { ok: true, modes };
 }
 
@@ -112,19 +106,17 @@ export function readModes(cfg: EventConfig, body: { mode?: unknown; modes?: unkn
 export function readBands(cfg: EventConfig, body: { band?: unknown; bands?: unknown }): Result<{ bands: string[] }> {
   const bad = (code: RuleCode, message: string): { ok: false; error: RuleError } => ({ ok: false, error: { code, message, status: 400 } });
   const raw = body.bands !== undefined && body.bands !== null ? body.bands : body.band !== undefined && body.band !== null ? [body.band] : [];
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return bad('invalid_band', 'Choose at least one band.');
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 1000) return bad('invalid_band', 'Choose at least one band.');
   if (!raw.every((b) => typeof b === 'string' && cfg.bands.includes(b))) return bad('invalid_band', 'Unknown band.');
   return { ok: true, bands: cfg.bands.filter((b) => raw.includes(b)) };
 }
 
-/** One call for a request body: bands and modes, with the combination cap. */
+/** One call for a request body: bands and modes (no cap: all bands x all modes is allowed). */
 export function readChoice(cfg: EventConfig, body: { band?: unknown; bands?: unknown; mode?: unknown; modes?: unknown }): Result<{ bands: string[]; modes: string[] }> {
   const rb = readBands(cfg, body);
   if (!rb.ok) return rb;
   const rm = readModes(cfg, body);
   if (!rm.ok) return rm;
-  if (rb.bands.length * rm.modes.length > MAX_COMBINATIONS)
-    return { ok: false, error: { code: 'too_many_combinations', status: 400, message: `At most ${MAX_COMBINATIONS} band and mode combinations per booking.` } };
   return { ok: true, bands: rb.bands, modes: rm.modes };
 }
 

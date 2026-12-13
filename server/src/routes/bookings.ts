@@ -78,6 +78,17 @@ class Conflict extends Error {
  * Atomically (optionally delete `replaceIds` and) insert a booking, applying the conflict rules.
  * On conflict nothing changes at all.
  */
+/** One request may touch every row of a 48 h booking with all bands x all modes: sized with room to spare. */
+export const CANCEL_MAX_IDS = 100_000;
+/** Body limit of the routes that carry many row ids. */
+export const BIG_BODY = 2 * 1024 * 1024;
+/** Run a query with a long id list in chunks (SQLite limits the number of bound variables). */
+export function chunked<T>(ids: number[], run: (part: number[]) => T[]): T[] {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += 500) out.push(...run(ids.slice(i, i + 500)));
+  return out;
+}
+
 export function writeBooking(ctx: Ctx, n: NewBooking, replaceIds: number[] = []): { created: PublicBooking[] } | { conflict: RuleError } {
   const { db, cfg } = ctx;
   const createdAt = new Date(ctx.now()).toISOString();
@@ -218,11 +229,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // Cancel one or many blocks atomically: POST /api/bookings/cancel {ids:[...]}
   function cancel(ids: number[], u: { id: number; role: string }) {
-    const rows = ids.length
-      ? (db
-          .prepare(`${SELECT} WHERE b.id IN (${ids.map(() => '?').join(',')})`)
-          .all(...ids) as Row[])
-      : [];
+    const rows = chunked(ids, (part) => db.prepare(`${SELECT} WHERE b.id IN (${part.map(() => '?').join(',')})`).all(...part) as Row[]);
     // one answer for "does not exist" and "not yours", whatever the order, so ids cannot be probed
     const missing = { status: 404, error: 'not_found', message: 'Booking not found.' };
     if (rows.length !== new Set(ids).size) return missing;
@@ -263,11 +270,11 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     return reply.code(r.status).send(r);
   });
 
-  app.post('/api/bookings/cancel', async (req, reply) => {
+  app.post('/api/bookings/cancel', { bodyLimit: BIG_BODY }, async (req, reply) => {
     const u = requireUser(ctx, req, reply);
     if (!u) return reply;
     const ids = (req.body as { ids?: unknown } | null)?.ids;
-    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 8000 || !ids.every((i) => Number.isInteger(i)))
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > CANCEL_MAX_IDS || !ids.every((i) => Number.isInteger(i)))
       return reply.code(400).send({ error: 'invalid_ids', message: 'ids must be a non-empty array of integers.' });
     const r = cancel(ids as number[], u);
     return reply.code(r.status).send(r);

@@ -17,7 +17,7 @@ Your name is visible only to you and the administrator. The public calendar show
 
 - Open the calendar and pick the callsign tab (YT or YU).
 - Tap the first and then the last 30-minute slot, or drag with the mouse. On a touch screen you can also press, hold and drag.
-- Choose **one or more bands and one or more modes** (every band x mode combination is booked; at most 12 combinations). Options another operator already holds at that time are grey and marked "taken" (they update live). You can use several bands and modes on the same callsign at once, but not both YOTA callsigns at the same time. Then confirm. You get a confirmation email.
+- Choose **one or more bands and one or more modes** (every band x mode combination is booked; there is no limit, you may pick every band and every mode). Options another operator already holds at that time are grey and marked "taken" (they update live). You can use several bands and modes on the same callsign at once, but not both YOTA callsigns at the same time. Then confirm. You get a confirmation email.
 - A block with several modes is drawn as equal stripes, one per mode, and its label lists the band and every mode.
 
 **Rules**
