@@ -65,7 +65,7 @@ test('two bands x two modes in one booking; others see taken combinations grey, 
   // B opens the dialog for the same time: A's combinations are grey (live, after the booking)
   await slot(b.page, '2026-12-27T10:00:00Z').scrollIntoViewIfNeeded();
   await b.page.locator('.tl-block', { hasText: 'YU1MBA' }).locator('.tl-hit').click({ force: true });
-  await b.page.getByRole('button', { name: 'Book this time on another band/mode' }).click();
+  await b.page.getByRole('button', { name: 'Book this time' }).click();
   const bd = b.page.getByRole('dialog');
   await expect(bd.getByRole('checkbox', { name: /^15m/ })).toBeEnabled();
   // a band stays selectable while some mode on it is free; once 20m is chosen, A's modes on it are grey

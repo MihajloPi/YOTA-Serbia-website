@@ -9,6 +9,7 @@ import { mergeSpans, type Span } from '../lib/spans';
 import { BandChip } from '../components/BandChip';
 import { AdminBookingDialog, type AdminDraft } from '../components/AdminBookingDialog';
 import { ChangePassword } from '../components/ChangePassword';
+import { EmailLang } from '../components/EmailLang';
 import { AdminLogs } from '../components/AdminLogs';
 import { SLOT_MS, fmtLocalRange, fmtUtcRange } from '../lib/time';
 import { nowMs } from '../lib/clock';
@@ -118,7 +119,7 @@ export function AdminPage() {
           <p className="muted">{t('admin.galleryHint')}</p>
           <Link className="btn" to="/gallery">{t('admin.openGallery')}</Link>
         </section>
-        <section className="card"><h2>{t('slots.account')}</h2><ChangePassword /></section>
+        <section className="card"><h2>{t('slots.account')}</h2><EmailLang /><ChangePassword /></section>
       </div>
       {draft && <AdminBookingDialog draft={draft} onClose={() => setDraft(null)} />}
     </div>

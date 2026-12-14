@@ -77,3 +77,11 @@ A slot is cancelled as a whole: the server expands cancel ids to every mode row 
 ## Clock, login language and static files (time-zone round)
 
 The browser measures the offset to the server clock once from the "now" field of /api/config and uses it for every "now" (header clock, today line, past-slot greying, the under-12-hour warning); a device clock off by more than 2 minutes shows a warning. /api/auth/login and /api/auth/login/resend accept an optional lang (sr-Latn, hu, en) used only for the login-code email. A wrong or expired code never deletes the challenge by itself; it lives for 30 minutes so a new code can be requested. Unknown file-like paths (/assets/x.js, /favicon.ico) return 404; only extension-less routes fall back to index.html. The booking window is always described by its exclusive end ("1 Jan 00:00 UTC").
+
+## Round 5
+
+- Spans (`mergeBlocks` on the server, `mergeSpans` in `web/src/lib/spans.ts`) are built from the exact set of `(band, mode)` pairs of each slot; only slots with identical pair sets merge, so overlapping bookings never become a cross product. `groupPairs` groups bands that hold the same modes for display, ICS and emails.
+- Emails triggered by a page action (booking confirmation, forgot password, resend, new email code, login code) use the validated `lang` sent with the request, else the account language. The account language changes only through `POST /api/me/lang` from the account area; login and the header switch never write it.
+- Strikes, bans and sessions are scoped to `config.year`; bans are lifted automatically when the user has no uncleared strike in the current year.
+- Any body announced larger than the route's limit gets a JSON 413 (the rest is drained); unknown `/api` paths (also percent-encoded) get JSON 404; `GET /api/bookings?station=` must be a configured callsign.
+- Login code replaced by a newer sign-in in the same browser: 400 `code_replaced`.

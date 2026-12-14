@@ -83,7 +83,7 @@ describe('several modes per booking', () => {
     expect(r.json().bookings.map((b: { mode: string; start: string }) => `${b.start.slice(11, 16)} ${b.mode}`)).toEqual(['16:00 SSB', '16:00 CW', '16:30 SSB', '16:30 CW']);
     expect((await book(u.cookie, 50, 'FT8')).json().bookings).toHaveLength(2);
     expect(rowCount()).toBe(6);
-    expect(mails('booking')[0].subject).toContain('SSB, CW');
+    expect(mails('booking')[0].subject).toContain('20m SSB+CW');
     expect(mails('booking')[0].text).toContain('Europe/Belgrade');
     const adm = await signup('admin');
     const users = (await app.inject({ url: '/api/admin/users', headers: { cookie: adm.cookie } })).json().users;
@@ -107,7 +107,7 @@ describe('several modes per booking', () => {
     const r = await book(a.cookie, 40, ['SSB', 'CW', 'FT8'], { hours: 1 });
     expect([r.statusCode, r.json().error]).toEqual([409, 'conflict_slot']);
     expect(r.json().conflicts[0]).toMatchObject({ callsign: 'YU1BBB', modes: ['CW', 'FT8'] });
-    expect(r.json().message).toMatch(/on 20m CW\+FT8 is already booked by YU1BBB/);
+    expect(r.json().message).toMatch(/is already booked by YU1BBB \(bands: 20m; modes: CW, FT8\)/);
     expect(rowCount()).toBe(before); // not even the free first block or the free SSB row
   });
   it('the same operator: any bands and modes on the same station, never the other station at once', async () => {
@@ -181,7 +181,7 @@ describe('login security code', () => {
     const m = mails('login', emailOf('YU1AAA'));
     expect(m).toHaveLength(1);
     expect(m[0].secret).toMatch(/^\d{6}$/);
-    expect(m[0].subject).toBe(`YOTA bejelentkezési kódod: ${m[0].secret}`); // the account's saved language
+    expect(m[0].subject).toBe(`YOTA biztonsági kód: ${m[0].secret}`); // the account's saved language
     expect(m[0].text).toContain('változtasd meg azonnal');
     expect(m[0].text).toContain(`${SITE}/login?forgot=1`);
     expect(m[0].text).toContain('automatikusan generálta');
@@ -229,7 +229,8 @@ describe('login security code', () => {
       [other.json().challenge, binderOf(mine)],
     ] as const) {
       const r = await verify(challenge, code, binder);
-      expect([r.statusCode, r.json().error]).toEqual([400, 'invalid_challenge']);
+      // a real token without this browser's cookie means another sign-in replaced it; an unknown token is simply invalid
+      expect([r.statusCode, r.json().error]).toEqual([400, challenge === 'x'.repeat(43) ? 'invalid_challenge' : 'code_replaced']);
     }
     // none of that touched the attempt counter
     expect(db.prepare('SELECT attempts FROM login_challenges ORDER BY id').all()).toEqual([{ attempts: 0 }, { attempts: 0 }]);
@@ -266,7 +267,7 @@ describe('login security code', () => {
     expect((await post('/api/auth/login/resend', { challenge }, binder)).json()).toMatchObject({ sent: true, resendAfter: 60 });
     const second = mails('login')[1].secret!;
     if (second !== first) expect((await verify(challenge, first, binder)).json().error).toBe('invalid_code');
-    expect((await post('/api/auth/login/resend', { challenge }, undefined)).json().error).toBe('invalid_challenge'); // not this browser
+    expect((await post('/api/auth/login/resend', { challenge }, undefined)).json().error).toBe('code_replaced'); // not this browser
     clock += 10 * 60_000 + 1000;
     const late = await verify(challenge, second, binder);
     expect([late.statusCode, late.json().error]).toEqual([400, 'code_expired']);
@@ -295,7 +296,7 @@ describe('login security code', () => {
     expect(r.json()).toMatchObject({ needsCode: true, email: '' });
     const m = mails('login', OWNER);
     expect(m).toHaveLength(1);
-    expect(m[0].subject).toContain('Kod za prijavu');
+    expect(m[0].subject).toContain('Sigurnosni kod za');
     expect((await verify(r.json().challenge, m[0].secret!, binderOf(r))).json().user).toMatchObject({ callsign: 'admin', role: 'admin' });
   });
   it('legacy accounts without a verified email keep the password-only login', async () => {
@@ -705,7 +706,7 @@ describe('remembered browsers (trusted devices)', () => {
     const a = await signup('YU1AAA');
     await codeLogin('YU1AAA');
     const id = a.id;
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices WHERE user_id = ?').get(id)).toEqual({ n: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices WHERE user_id = ?').get(id)).toEqual({ n: 2 }); // sign-up verification + the code login
     const adm = await signup('admin');
     void adm;
     const { ban } = await import('../src/reminders') as unknown as { ban?: unknown };
@@ -760,9 +761,9 @@ describe('time-zone tester round (server)', () => {
     await login('YU1AAA', { lang: 'xx' }); // invalid: ignored
     await login('YU1AAA');
     const subjects = mails('login', emailOf('YU1AAA')).map((m) => m.subject);
-    expect(subjects[0]).toMatch(/^Your YOTA sign-in code/);
-    expect(subjects[1]).toMatch(/^YOTA bejelentkez/); // account language hu
-    expect(subjects[2]).toMatch(/^YOTA bejelentkez/);
+    expect(subjects[0]).toMatch(/^Your YOTA security code/);
+    expect(subjects[1]).toMatch(/^YOTA biztonsági kód/); // account language hu
+    expect(subjects[2]).toMatch(/^YOTA biztonsági kód/);
   });
   it('a resend uses the language sent with it; an expired code keeps the challenge for a resend', async () => {
     await signup('YU1AAA', 'hu');
@@ -773,7 +774,7 @@ describe('time-zone tester round (server)', () => {
     expect(v.json().error).toBe('code_expired');
     const again = await post('/api/auth/login/resend', { challenge: r.json().challenge, lang: 'en' }, binder);
     expect(again.json()).toMatchObject({ ok: true, sent: true });
-    expect(mails('login').at(-1)!.subject).toMatch(/^Your YOTA sign-in code/);
+    expect(mails('login').at(-1)!.subject).toMatch(/^Your YOTA security code/);
     const ok = await post('/api/auth/login/verify', { challenge: r.json().challenge, code: mails('login').at(-1)!.secret! }, binder);
     expect(ok.statusCode).toBe(200);
   });
@@ -791,7 +792,7 @@ describe('time-zone tester round (server)', () => {
       const soon = bookingEmail('a@b.rs', { ...base, nowMs: clock }, 'https://x/my-slots', lang, 'https://x');
       const later = bookingEmail('a@b.rs', { ...base, startMs: clock + 40 * 3600_000, endMs: clock + 41 * 3600_000, nowMs: clock }, 'https://x/my-slots', lang, 'https://x');
       expect(soon.text, lang).not.toBe(later.text);
-      expect(soon.text, lang).toMatch(lang === 'en' ? /cannot cancel or shorten it yourself/ : lang === 'hu' ? /nem tudod magad lemondani/ : /ne možeš sam da otkažeš/);
+      expect(soon.text, lang).toMatch(lang === 'en' ? /cannot cancel or shorten it yourself/ : lang === 'hu' ? /nem tudod magad lemondani/ : /ne možeš da otkažeš ili skratiš samostalno/);
       expect(later.text, lang).toMatch(lang === 'en' ? /You can cancel or shorten/ : lang === 'hu' ? /mondhatod le vagy rövidítheted/ : /otkažeš ili skratiš najkasnije/);
     }
   });
@@ -894,7 +895,7 @@ describe('several bands per booking, taken combinations, frequencies', () => {
     const { loadConfig } = await import('../src/config');
     const real = loadConfig(join(process.cwd(), 'config', 'event.json'));
     expect(real.bands).toContain('20m');
-    expect(real.bandMhz).toMatchObject({ '160m': '1.8', '80m': '3.5', '60m': '5.3', '40m': '7', '30m': '10.1', '20m': '14', '17m': '18.1', '15m': '21', '12m': '24.9', '10m': '28', '6m': '50', '2m': '144', '70cm': '430' });
+    expect(real.bandMhz).toMatchObject({ '160m': '1.8', '80m': '3.5', '60m': '5.35', '40m': '7', '30m': '10.1', '20m': '14', '17m': '18.1', '15m': '21', '12m': '24.9', '10m': '28', '6m': '50', '2m': '144', '70cm': '430' });
     expect(real.bandMhz.Satellite).toBeUndefined();
     await app.close();
     await make({ config: validateConfig({ ...config, bands: ['20m', { name: '40m', mhz: '7' }] }) });
@@ -965,26 +966,36 @@ describe('log mails: counter, session and admin copy', () => {
     const { logReminderEmail, strikeEmail, banEmail } = await import('../src/emails');
     const s = { operator: 'YU1AAA', station: 'YT26YOTA', startMs: Date.parse('2026-12-12T18:00:00Z'), endMs: Date.parse('2026-12-12T19:30:00Z'), bands: ['20m', '40m'], modes: ['CW', 'FT8'], mhz: { '20m': '14', '40m': '7' } };
     const en = logReminderEmail('a@b.rs', { ...s, stage: 1, deadlineMs: s.endMs + 48 * H, hoursLeft: 24, strikes: 2 }, 'https://x/send-log', 'en', 'https://x');
-    expect(en.text).toContain('This reminder is for your session on YT26YOTA (20m (14 MHz) + 40m (7 MHz) / CW + FT8), Sat 12 Dec 18:00-19:30 UTC (19:00-20:30 Serbian time).');
+    expect(en.text).toContain('Bands: 20m (14 MHz), 40m (7 MHz)');
+    expect(en.text).toContain('Modes: CW, FT8');
+    expect(en.text.match(/YT26YOTA/g)).toHaveLength(1); // the session is named once
+    expect(en.text).toContain('Sat 12 Dec 18:00-19:30 UTC');
     expect(en.text).toContain('You currently have 2 of 3 missed logs in a row. If you reach 3, you will be banned from booking on the website (you can still log in and send logs; the administrator can lift the ban).');
     expect(en.text).toContain('A log sent on time for a later session resets the count to 0.');
     expect(en.text).toContain('If this log is missed too, the count becomes 3 of 3.');
     expect(en.text).toContain('generated automatically'); // the footer stays
     const hu = logReminderEmail('a@b.rs', { ...s, stage: 1, deadlineMs: s.endMs + 48 * H, hoursLeft: 24, strikes: 1 }, 'https://x/send-log', 'hu', 'https://x');
     expect(hu.text).toMatch(/Jelenleg 1 \/ 3 egymást követő lekésett naplód van\./);
-    expect(hu.text).toContain('19:00-20:30 szerbiai idő szerint');
-    const sr = strikeEmail('a@b.rs', { ...s, strikes: 3 }, 'https://x/send-log', 'sr-Latn', 'https://x');
-    expect(sr.text).toContain('Trenutno imaš 3 od 3 propuštena dnevnika zaredom.');
-    expect(sr.text).toContain('19:00-20:30 po vremenu u Srbiji');
+    expect(hu.text).toContain('Europe/Belgrade');
+    const sr = strikeEmail('a@b.rs', { ...s, strikes: 2 }, 'https://x/send-log', 'sr-Latn', 'https://x');
+    expect(sr.text).toContain('Trenutno imaš 2 od 3 propuštena dnevnika zaredom.');
+    expect(sr.text).toContain('Vreme u Srbiji');
+    const third = strikeEmail('a@b.rs', { ...s, strikes: 3 }, 'https://x/send-log', 'en', 'https://x');
+    expect(third.text).toContain('booking is paused');
+    expect(third.text).not.toMatch(/If you reach 3/);
     const ban = banEmail('a@b.rs', 'YU1AAA', 'https://x/send-log', 'en', 'https://x');
-    expect(ban.text).toContain('You currently have 3 of 3 missed logs in a row.');
+    expect(ban.text).toContain('3 log deadlines in a row were missed');
+    expect(ban.text).not.toMatch(/If you reach 3|cancelled/);
+    expect(banEmail('a@b.rs', 'YU1AAA', 'https://x/send-log', 'en', 'https://x', 4).text).toContain('4 blocks) have been cancelled');
   });
   it('the real reminder names the session with its bands and modes and the current count', async () => {
     const u = await signup('YU1AAA');
     await post('/api/bookings', { station: 'YT26YOTA', bands: ['20m', '40m'], modes: ['SSB', 'CW'], start: iso(START + 40 * H), end: iso(START + 41 * H) }, u.cookie);
     await tickAt(START + 41 * H + 25 * H);
     const m = mails('reminder', emailOf('YU1AAA'))[0];
-    expect(m.text).toMatch(/This reminder is for your session on YT26YOTA \(20m \+ 40m \/ SSB \+ CW\), Thu 3 Dec 16:00-17:00 UTC \(17:00-18:00 Serbian time\)\./);
+    expect(m.text).toMatch(/Bands: 20m, 40m/);
+    expect(m.text).toMatch(/Modes: SSB, CW/);
+    expect(m.text).toContain('Thu 3 Dec 16:00-17:00 UTC');
     expect(m.text).toContain('You currently have 0 of 3 missed logs in a row.');
   });
   it('every upload mails ADMIN_EMAIL with the log attached, the session and the forward note (no dedupe)', async () => {

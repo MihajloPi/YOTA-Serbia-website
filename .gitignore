@@ -54,3 +54,4 @@ Thumbs.db
 .idea/
 .vscode/
 /.agents
+web/dist-e2e/

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, useNow } from '../lib/state';
 import { useI18n } from '../i18n';
-import { mergeSpans, layoutLanes, type Span } from '../lib/spans';
+import { mergeSpans, layoutLanes, groupPairs, type Span } from '../lib/spans';
 import { bandColor, stripeStyle } from '../lib/bands';
 import { useBandLabel, useTerm } from '../lib/terms';
 import { useZoneLabel } from '../lib/zone';
 import { utcOffsetLabel, sameLocalDay } from '../lib/time';
 import { eventBounds } from '../lib/eventWindow';
-import { SLOT_MS, addDays, fmtDate, fmtSpan, fmtTime, isoDay, fromIsoDay, dayStart } from '../lib/time';
+import { SLOT_MS, addDays, cancelLocked, fmtDate, fmtSpan, fmtTime, isoDay, fromIsoDay, dayStart } from '../lib/time';
 import { nowMs } from '../lib/clock';
 
 function useMedia(q: string): boolean {
@@ -34,10 +34,13 @@ const LANE_MIN = 72;
 /** A mouse/pen press becomes a drag-select only after moving this far (px). */
 const DRAG_THRESHOLD = 6;
 
-/** One stripe per band x mode; with many (stripes would be hairlines) one per band with the first mode's pattern, at most 8. */
-function stripesOf(bands: string[], modes: string[]): [string, string][] {
-  if (bands.length * modes.length <= 8) return bands.flatMap((b) => modes.map((m): [string, string] => [b, m]));
-  return bands.slice(0, 8).map((b): [string, string] => [b, modes[0]]);
+/** Up to this many band/mode pairs are drawn as one stripe each; more would be hairlines, so the block gets a "multi" fill and counts instead. */
+const MAX_STRIPES = 8;
+/** The "multi" fill: the first bands' colours side by side under a hatch. Tokens only (band colours, block border). */
+function multiFill(bands: string[]): React.CSSProperties {
+  const cols = bands.slice(0, 6);
+  const grad = cols.map((b, i) => `${bandColor(b)} ${(i * 100) / cols.length}% ${((i + 1) * 100) / cols.length}%`).join(', ');
+  return { background: `repeating-linear-gradient(135deg, var(--color-block-border) 0 2px, transparent 2px 9px), linear-gradient(90deg, ${grad})` };
 }
 
 export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
@@ -48,7 +51,7 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
   onDetails: (s: Span) => void;
 }) {
   const { config, bookings, tz, user } = useApp();
-  const { t } = useI18n();
+  const { t, tp } = useI18n();
   const term = useTerm();
   const bandLabel = useBandLabel();
   const now = useNow(30000);
@@ -100,6 +103,16 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
 
   const clearSelection = () => { setAnchor(null); setHover(null); setDragS(null); setMsg(null); press.current = null; };
   useEffect(clearSelection, [station]);
+  // the floating hint sits at the bottom of the grid: scroll so the chosen slot is never underneath it
+  useEffect(() => {
+    if (anchor === null || drag !== null) return;
+    const box = scroller.current;
+    const slot = box?.querySelector<HTMLElement>(`[data-slot="${anchor}"]`);
+    const hint = document.querySelector<HTMLElement>('.tl-hint');
+    if (!box || !slot || !hint) return;
+    const s = slot.getBoundingClientRect(), h = hint.getBoundingClientRect(), b = box.getBoundingClientRect();
+    if (s.bottom > h.top - 6 && s.top < h.bottom) box.scrollTop += Math.min(s.bottom - (h.top - 6), Math.max(0, s.top - b.top - 48));
+  }, [anchor, drag, msg]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') clearSelection(); };
     document.addEventListener('keydown', onKey);
@@ -407,22 +420,35 @@ export function Timeline({ station, initialDay, onBook, onManage, onDetails }: {
                       left: `calc(${(l.lane / l.lanes) * 100}% + 1px)`,
                       width: `calc(${100 / l.lanes}% - 2px)`,
                     };
-                    const label = `${l.callsign} ${l.bands.map((b) => bandLabel(b)).join(' + ')} ${l.modes.map(term).join(' + ')}, ${fmtSpan(l.orig.startMs, l.orig.endMs, tz, zone.full)}${own ? `, ${t('cal.yours')}` : ''}${l.note ? `, ${t('note.label')}: ${l.note}` : ''}`;
+                    const groups = groupPairs(l.pairs, config!.bands, config!.modes);
+                    const many = l.pairs.length > MAX_STRIPES;
+                    const what = groups.map((g) => `${g.bands.map((b) => bandLabel(b)).join(' + ')} ${g.modes.map(term).join(' + ')}`).join('; ');
+                    const locked = own && !isAdmin && cancelLocked(l.orig.endMs - SLOT_MS, nowMs(), config!.cancelLockHours);
+                    const label = `${l.callsign} ${what}, ${fmtSpan(l.orig.startMs, l.orig.endMs, tz, zone.full)}${own ? `, ${t('cal.yours')}` : ''}${l.note ? `, ${t('note.label')}: ${l.note}` : ''}`;
                     return (
-                      <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}${l.modes.length > 1 || l.bands.length > 1 ? ' multi' : ''}`} style={style} role="group" aria-label={label}>
+                      <div key={l.key + c} className={`tl-block${own ? ' own' : ''}${rows === 1 ? ' short' : ''}${l.pairs.length > 1 ? ' multi' : ''}`} style={style} role="group" aria-label={label}>
                         <div className="tl-stripes" aria-hidden="true">
-                          {stripesOf(l.bands, l.modes).map(([b, m]) => <i key={`${b}-${m}`} style={stripeStyle(b, m)} />)}
+                          {many ? <i className="tl-multi" style={multiFill(l.bands)} /> : l.pairs.map((p) => <i key={`${p.band}-${p.mode}`} style={stripeStyle(p.band, p.mode)} />)}
                         </div>
                         <button type="button" className="tl-hit" aria-label={t('cal.detailsFor', { label })} title={label}
                           onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } onDetails(l.orig); }} />
                         <div className="tl-label">
-                          <b className="bm"><span>{l.bands.length > 2 ? t('bands.count', { n: l.bands.length }) : l.bands.map(term).join('+')}</span> {l.modes.length > 3
-                            ? <span className="bmode">{t('cal.modesCount', { n: l.modes.length })}</span>
-                            : l.modes.map((m, i) => <span key={m} className="bmode">{i > 0 && <span className="msep" aria-hidden="true">{' · '}</span>}{term(m)}</span>)}</b>
+                          <b className="bm">{many
+                            ? <span className="bmode">{groups.length === 1 ? `${tp('bands.count', l.bands.length)} · ${tp('modes.count', l.modes.length)}` : t('cal.combosCount', { n: l.pairs.length })}</span>
+                            : groups.map((g, gi) => (
+                              <span key={g.bands.join('+')} className="bgroup">
+                                {gi > 0 && <span className="msep" aria-hidden="true">{' / '}</span>}
+                                <span>{g.bands.length > 2 ? `${g.bands.slice(0, 2).map(term).join('+')} +${g.bands.length - 2}` : g.bands.map(term).join('+')}</span>{' '}
+                                {g.modes.length > 3
+                                  ? <span className="bmode">{tp('modes.count', g.modes.length)}</span>
+                                  : g.modes.map((m, i) => <span key={m} className="bmode">{i > 0 && <span className="msep" aria-hidden="true">{' · '}</span>}{term(m)}</span>)}
+                              </span>
+                            ))}</b>
                           <span className="cs">{l.note && <span className="tl-note-mark" aria-hidden="true">{'✎ '}</span>}{l.callsign}</span>
                           {l.note && rows > 2 && <span className="nt">{l.note}</span>}
                         </div>
-                        {own && (
+                        {locked && <span className="tl-lock" role="img" aria-label={t('lock.locked')} title={t('lock.locked')}><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M5 7V5a3 3 0 0 1 6 0v2h1v7H4V7zm1.5 0h3V5a1.5 1.5 0 0 0-3 0z" fill="currentColor" /></svg></span>}
+                        {own && !locked && (
                           <button type="button" className="tl-manage" aria-label={`${t('cal.manage')}: ${label}`} title={t('cal.manage')} onClick={() => onManage(l.orig)}>
                             <span aria-hidden="true">{'⚙'}</span>
                           </button>

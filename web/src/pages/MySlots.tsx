@@ -4,7 +4,9 @@ import { useApp } from '../lib/state';
 import { useI18n } from '../i18n';
 import { NameForm } from '../components/NameFields';
 import { ChangePassword } from '../components/ChangePassword';
-import { mergeSpans, type Span } from '../lib/spans';
+import { EmailLang } from '../components/EmailLang';
+import { groupPairs, mergeSpans, type Span } from '../lib/spans';
+import { useBandLabel, useTerm } from '../lib/terms';
 import { BandChip } from '../components/BandChip';
 import { FeedLinks } from '../components/FeedLinks';
 import { ManageDialog } from '../components/BookingDialog';
@@ -20,8 +22,10 @@ export function MySlots() {
   const { t, tp, locale } = useI18n();
   const [managing, setManaging] = useState<Span | null>(null);
   const zone = useZoneLabel();
+  const label = useBandLabel();
+  const term = useTerm();
   const mine = useMemo(() => mergeSpans(bookings.filter((b) => b.callsign === user?.callsign), config?.modes, config?.bands), [bookings, user, config]);
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/login?needlogin=1" replace />;
   if (user.role === 'admin') return <Navigate to="/admin" replace />;
   const now = nowMs();
   const hours = config?.cancelLockHours ?? 12;
@@ -34,10 +38,16 @@ export function MySlots() {
     <li key={s.key} className="slot-card">
       <div className="slot-main">
         <span className="mono slot-station">{s.station}</span>
-        <BandChip bands={s.bands} modes={s.modes} />
-        <span className="muted">{tp('slots.hours', (s.endMs - s.startMs) / SLOT_MS / 2, { h: fmtH((s.endMs - s.startMs) / SLOT_MS / 2) })}</span>
+        <BandChip pairs={s.pairs} />
+        <span className="muted">{s.endMs - s.startMs < 3600_000 ? t('slots.minutes', { n: (s.endMs - s.startMs) / 60000 }) : tp('slots.hours', (s.endMs - s.startMs) / SLOT_MS / 2, { h: fmtH((s.endMs - s.startMs) / SLOT_MS / 2) })}</span>
       </div>
       <div className="slot-when">{fmtSpan(s.startMs, s.endMs, tz, suffix)}</div>
+      {s.pairs.length > 1 && (
+        <details className="slot-detail">
+          <summary>{t('slots.showAll')}</summary>
+          <ul>{groupPairs(s.pairs, config?.bands, config?.modes).map((g) => <li key={g.bands.join('+')}>{g.bands.map((b) => label(b)).join(', ')}: {g.modes.map(term).join(', ')}</li>)}</ul>
+        </details>
+      )}
       {s.note && <div className="note-text">{t('note.label')}: {s.note}</div>}
       {canCancel && cancelLocked(s.startMs, now, hours) && <div className="muted">{t('lock.rule', { hours })}</div>}
       {/* no button when even the last block of the booking is locked */}
@@ -78,6 +88,7 @@ export function MySlots() {
           <h2>{t('slots.account')}</h2>
           <p className="muted">{t('slots.emailLine', { email: user.email ?? '-' })} {user.emailVerified ? t('slots.verified') : t('slots.notVerified')}</p>
           <NameForm />
+          <EmailLang />
           <ChangePassword />
         </section>
       </div>

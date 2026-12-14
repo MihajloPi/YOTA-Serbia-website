@@ -3,7 +3,7 @@ import { NavLink, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useApp, useNow } from '../lib/state';
 import { api } from '../lib/api';
 import { fmtDate, fmtTime, isoDay, utcOffsetLabel, zoneTag } from '../lib/time';
-import { skewTooBig } from '../lib/clock';
+import { nowMs, skewTooBig } from '../lib/clock';
 import { LANGUAGES, useI18n } from '../i18n';
 import { Slot } from '../lib/themeSlots';
 import { markLangChosen } from '../lib/signin';
@@ -11,20 +11,28 @@ import { ThemeToggle } from './ThemeToggle';
 
 export function Header() {
   const { user, setUser, tzMode, setTzMode, localTz, connected, config, skewMs } = useApp();
-  const { t, lang, setLang } = useI18n();
+  const { t, tp, lang, setLang } = useI18n();
   const nav = useNavigate();
   const loc = useLocation();
-  const now = useNow(1000);
+  useNow(1000); // only ticks the re-render; the time shown is always the server-corrected nowMs()
+  const now = nowMs();
+  // until /api/config has told us the server time, the device clock must not be shown as UTC
+  const synced = !!config;
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [loc.pathname, loc.search]);
-  const utc = new Date(now).toISOString().slice(11, 19);
-  const local = fmtTime(now, localTz);
+  const utc = synced ? new Date(now).toISOString().slice(11, 19) : '--:--:--';
+  const local = synced ? fmtTime(now, localTz) : '--:--';
+  const skewAmount = (ms: number) => {
+    const min = Math.abs(ms) / 60000;
+    if (min < 90) return tp('dur.minutes', Math.max(1, Math.round(min)));
+    if (min < 36 * 60) return tp('dur.hours', Math.round(min / 60));
+    return tp('dur.days', Math.round(min / 1440));
+  };
 
   async function logout() { await api.logout().catch(() => undefined); setUser(null); nav('/'); }
   function pickLang(l: (typeof LANGUAGES)[number]['code']) {
     setLang(l);
-    markLangChosen();
-    if (user) void api.setLang(l).catch(() => undefined);
+    markLangChosen(); // the account's email language is changed only in the account area
   }
   return (
     <header className="site-header">
@@ -54,7 +62,7 @@ export function Header() {
         <div className="clocks" role="timer" aria-label={t('clock.label')}>
           <span className="clock" title={t('clock.utcTitle')}><span className="clock-tag">UTC</span> <b>{utc}</b></span>
           <span className="clock" title={zoneTag(localTz, now)}><span className="clock-tag">{t('clock.local')}</span> <b>{local}</b> <small className="clock-zone">{utcOffsetLabel(localTz, now)}{isoDay(now, localTz) !== isoDay(now, 'UTC') ? ` · ${fmtDate(now, localTz)}` : ''}</small></span>
-          {skewTooBig(skewMs) && <span className="pill warn" role="status">{t('clock.skew', { min: Math.max(1, Math.round(Math.abs(skewMs) / 60000)) })}</span>}
+          {skewTooBig(skewMs) && <span className="pill warn" role="status">{t('clock.skew', { amount: skewAmount(skewMs) })}</span>}
           <span className="pill" title={connected ? t('live.connected') : t('live.reconnecting')}>
               <span className={`dot${connected ? ' live' : ''}`} />{connected ? t('live.on') : t('live.off')}
           </span>

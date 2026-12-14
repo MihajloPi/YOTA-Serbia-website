@@ -106,7 +106,7 @@ export function AuthPage() {
         signIn(r.user);
         nav(home(r.user));
       } else if (view === 'forgot') {
-        await api.forgot(identifier);
+        await api.forgot(identifier, lang);
         go('forgot-sent');
       }
     } catch (ex) {
@@ -123,6 +123,8 @@ export function AuthPage() {
     <div className="container auth-layout">
       <div className="card card-festive auth-card">
         <h1 style={{ fontSize: '2rem' }}>{heading}</h1>
+        {params.get('needlogin') === '1' && view === 'login' && <div className="alert ok" role="status">{t('auth.pleaseLogin')}</div>}
+        {params.get('signedout') === '1' && view === 'login' && <div className="alert ok" role="status">{t('auth.signedOutAll')}</div>}
         {params.get('expired') === '1' && view === 'login' && <div className="alert error" role="status">{t('auth.sessionEnded')}</div>}
         {view === 'verify' && pending && (
           <CodeEntry callsign={pending.callsign} email={pending.email || t('verify.yourEmail')} pendingToken={pending.token}

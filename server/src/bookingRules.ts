@@ -223,11 +223,11 @@ export function findConflict(
   const message = conflicts
     .map((c) => {
       const range = fmtRangeUtc(Date.parse(c.rangeStart), Date.parse(c.rangeEnd), 'en');
-      const m = c.modes.join('+');
-      const bd = c.bands.join('+');
+      const m = c.modes.join(', ');
+      const bd = c.bands.join(', ');
       return c.kind === 'slot'
-        ? `${c.station} on ${bd} ${m} is already booked by ${c.callsign}: ${range}.`
-        : `You already have a booking (${c.station} ${bd} ${m}): ${range}.`;
+        ? `${c.station} is already booked by ${c.callsign} (bands: ${bd}; modes: ${m}): ${range}.`
+        : `You already have a booking (${c.station}; bands: ${bd}; modes: ${m}): ${range}.`;
     })
     .join(' ');
   return {
@@ -245,10 +245,12 @@ export function findConflict(
 export interface Block {
   station: string;
   userCallsign: string;
-  /** All bands held in these blocks (config order). */
+  /** Every band appearing in these blocks (config order); with `pairs` this can be MORE than one slot holds per mode. */
   bands: string[];
-  /** All modes held in these blocks (config order). */
+  /** Every mode appearing in these blocks (config order). */
   modes: string[];
+  /** The exact (band, mode) pairs held in every slot of this span: what is really booked (config order). */
+  pairs: { band: string; mode: string }[];
   startMs: number;
   endMs: number;
   /** Every row id (all bands and modes of all blocks). */
@@ -257,52 +259,68 @@ export interface Block {
 }
 
 /**
- * Merge rows into spans: first one entry per slot (station, operator) with its SET of bands and SET of modes, then
- * adjacent slots with the same sets (and note) become one span. Hours are counted once however many rows a slot has.
+ * Group pairs for display without overstating them: bands that hold the identical set of modes are listed together.
+ * 20m CW + 40m SSB -> [{20m: CW}, {40m: SSB}]; 20m+40m both CW+SSB -> one group {20m,40m x CW,SSB}.
+ */
+export function groupPairs(pairs: { band: string; mode: string }[], bandOrder: string[] = [], modeOrder: string[] = []): { bands: string[]; modes: string[] }[] {
+  const rank = (order: string[], m: string) => { const i = order.indexOf(m); return i < 0 ? 999 : i; };
+  // without a config order the order the pairs came in is kept
+  const cmp = (order: string[], x: string, y: string) => (order.length ? rank(order, x) - rank(order, y) || x.localeCompare(y) : 0);
+  const byBand = new Map<string, Set<string>>();
+  for (const p of pairs) {
+    if (!byBand.has(p.band)) byBand.set(p.band, new Set());
+    byBand.get(p.band)!.add(p.mode);
+  }
+  const groups = new Map<string, { bands: string[]; modes: string[] }>();
+  for (const [band, modes] of byBand) {
+    const ms = [...modes].sort((a, b) => cmp(modeOrder, a, b));
+    const k = ms.join('|');
+    const g = groups.get(k);
+    if (g) g.bands.push(band);
+    else groups.set(k, { bands: [band], modes: ms });
+  }
+  const out = [...groups.values()];
+  for (const g of out) g.bands.sort((a, b) => cmp(bandOrder, a, b));
+  return out.sort((a, b) => cmp(bandOrder, a.bands[0], b.bands[0]));
+}
+
+/**
+ * Merge rows into spans: first one entry per slot (station, operator) with the exact set of (band, mode) pairs it holds,
+ * then adjacent slots with IDENTICAL pair sets (and note) become one span. Overlapping bookings of one operator with
+ * different pairs therefore never turn into a cross product. Hours are counted once however many rows a slot has.
  */
 export function mergeBlocks(rows: ExistingBooking[], modeOrder: string[] = [], bandOrder: string[] = []): Block[] {
   const rank = (order: string[], m: string) => { const i = order.indexOf(m); return i < 0 ? 999 : i; };
-  const slots = new Map<string, { station: string; userCallsign: string; slot: number; bands: string[]; modes: string[]; ids: number[]; note: string }>();
+  const slots = new Map<string, { station: string; userCallsign: string; slot: number; pairs: { band: string; mode: string }[]; ids: number[]; note: string }>();
   for (const r of rows) {
     const k = [r.station, r.userCallsign, r.slotStartMs].join('|');
     const s = slots.get(k);
     if (s) {
-      s.bands.push(r.band);
-      s.modes.push(r.mode);
+      if (!s.pairs.some((p) => p.band === r.band && p.mode === r.mode)) s.pairs.push({ band: r.band, mode: r.mode });
       s.ids.push(r.id);
-    } else slots.set(k, { station: r.station, userCallsign: r.userCallsign, slot: r.slotStartMs, bands: [r.band], modes: [r.mode], ids: [r.id], note: r.note ?? '' });
+    } else slots.set(k, { station: r.station, userCallsign: r.userCallsign, slot: r.slotStartMs, pairs: [{ band: r.band, mode: r.mode }], ids: [r.id], note: r.note ?? '' });
   }
+  const pairKey = (p: { band: string; mode: string }[]) => p.map((x) => `${x.band}/${x.mode}`).join('+');
   const sorted = [...slots.values()]
-    .map((s) => ({
-      ...s,
-      bands: [...new Set(s.bands)].sort((a, b) => rank(bandOrder, a) - rank(bandOrder, b) || a.localeCompare(b)),
-      modes: [...new Set(s.modes)].sort((a, b) => rank(modeOrder, a) - rank(modeOrder, b) || a.localeCompare(b)),
-    }))
-    .sort(
-      (a, b) =>
-        a.station.localeCompare(b.station) ||
-        a.userCallsign.localeCompare(b.userCallsign) ||
-        a.bands.join('+').localeCompare(b.bands.join('+')) ||
-        a.modes.join('+').localeCompare(b.modes.join('+')) ||
-        a.note.localeCompare(b.note) ||
-        a.slot - b.slot,
-    );
+    .map((s) => {
+      const pairs = s.pairs.sort((a, b) => rank(bandOrder, a.band) - rank(bandOrder, b.band) || a.band.localeCompare(b.band) || rank(modeOrder, a.mode) - rank(modeOrder, b.mode) || a.mode.localeCompare(b.mode));
+      return { ...s, pairs, key: pairKey(pairs) };
+    })
+    .sort((a, b) => a.station.localeCompare(b.station) || a.userCallsign.localeCompare(b.userCallsign) || a.key.localeCompare(b.key) || a.note.localeCompare(b.note) || a.slot - b.slot);
+  const uniq = (xs: string[], order: string[]) => [...new Set(xs)].sort((a, b) => rank(order, a) - rank(order, b) || a.localeCompare(b));
   const out: Block[] = [];
+  let lastKey = '';
   for (const r of sorted) {
     const last = out[out.length - 1];
-    if (
-      last &&
-      last.station === r.station &&
-      last.userCallsign === r.userCallsign &&
-      last.bands.join('+') === r.bands.join('+') &&
-      last.modes.join('+') === r.modes.join('+') &&
-      last.note === r.note &&
-      last.endMs === r.slot
-    ) {
+    if (last && last.station === r.station && last.userCallsign === r.userCallsign && lastKey === r.key && last.note === r.note && last.endMs === r.slot) {
       last.endMs = r.slot + SLOT_MS;
       last.ids.push(...r.ids);
     } else {
-      out.push({ station: r.station, userCallsign: r.userCallsign, bands: r.bands, modes: r.modes, startMs: r.slot, endMs: r.slot + SLOT_MS, ids: [...r.ids], note: r.note });
+      out.push({
+        station: r.station, userCallsign: r.userCallsign, bands: uniq(r.pairs.map((p) => p.band), bandOrder), modes: uniq(r.pairs.map((p) => p.mode), modeOrder),
+        pairs: r.pairs, startMs: r.slot, endMs: r.slot + SLOT_MS, ids: [...r.ids], note: r.note,
+      });
+      lastKey = r.key;
     }
   }
   return out.sort((a, b) => a.startMs - b.startMs);

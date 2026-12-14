@@ -51,13 +51,13 @@ export function Landing() {
               <h4 className="muted" style={{ margin: '0 0 6px' }}>{t('landing.onAirNow')}</h4>
               <ul className="list onair">
                 {onAir.length ? onAir.map((s) => (
-                  <li key={s.key}><span className="mono">{s.callsign}</span> <BandChip bands={s.bands} modes={s.modes} /> <span className="muted">{t('landing.until', { time: until(s.endMs), zone: suffix })}</span></li>
+                  <li key={s.key}><span className="mono">{s.callsign}</span> <BandChip pairs={s.pairs} /> <span className="muted">{t('landing.until', { time: until(s.endMs), zone: suffix })}</span></li>
                 )) : <li className="muted">{t('landing.nobody')}</li>}
               </ul>
               <h4 className="muted" style={{ margin: '0 0 6px' }}>{t('landing.nextUp')}</h4>
               <ul className="list">
                 {next.length ? next.map((s) => (
-                  <li key={s.key}><span className="mono">{s.callsign}</span> <BandChip bands={s.bands} modes={s.modes} /> <span className="muted">{fmtDateTime(s.startMs, tz)} {suffix}</span></li>
+                  <li key={s.key}><span className="mono">{s.callsign}</span> <BandChip pairs={s.pairs} /> <span className="muted">{fmtDateTime(s.startMs, tz)} {suffix}</span></li>
                 )) : <li className="muted">{t('landing.nothing')}</li>}
               </ul>
               <div className="row" style={{ marginTop: 14 }}>

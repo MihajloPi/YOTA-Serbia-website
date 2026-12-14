@@ -34,7 +34,7 @@ export function SendLogPage() {
   }, []);
   useEffect(() => { if (allowed) void load(); }, [allowed, load]);
 
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/login?needlogin=1" replace />;
   if (user.role === 'admin') return <Navigate to="/admin" replace />;
 
   async function send(e: React.FormEvent) {
@@ -67,9 +67,8 @@ export function SendLogPage() {
               {status.pending.map((s) => (
                 <li key={`${s.station}${s.start}`} className="slot-card">
                   <span className="mono slot-station">{s.station}</span>
-                  <span>{fmtUtcRange(Date.parse(s.start), Date.parse(s.end))}</span>
-                  <b>{t('log.deadline', { time: `${fmtDateTime(Date.parse(s.deadline), 'UTC')} UTC` })}</b>
-                  <span className="muted">{fmtLocalRange(Date.parse(s.start), Date.parse(s.end), localTz)} · = {fmtDateTime(Date.parse(s.deadline), localTz)} ({zoneTag(localTz, Date.parse(s.deadline))})</span>
+                  <div>{t('log.sessionLine', { utc: fmtUtcRange(Date.parse(s.start), Date.parse(s.end)), local: fmtLocalRange(Date.parse(s.start), Date.parse(s.end), localTz) })}</div>
+                  <b>{t('log.deadlineLine', { utc: `${fmtDateTime(Date.parse(s.deadline), 'UTC')} UTC`, local: `${fmtDateTime(Date.parse(s.deadline), localTz)} (${zoneTag(localTz, Date.parse(s.deadline))})` })}</b>
                 </li>
               ))}
             </ul>

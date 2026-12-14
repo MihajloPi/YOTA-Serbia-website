@@ -13,10 +13,12 @@ export function CodeEntry({ callsign, email, pendingToken, admin = false, initia
   intro?: string;
   label?: string; hint?: string; resentText?: string; extra?: string;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const errText = useErrorText();
   const [code, setCode] = useState('');
-  const [err, setErr] = useState<string | null>(null);
+  // after the fifth wrong code the message stays (also after a reload) until a new code has been sent
+  const lockKey = `codeLocked:${callsign}`;
+  const [err, setErr] = useState<string | null>(() => { try { return sessionStorage.getItem(lockKey) ? t('err.code_locked') : null; } catch { return null; } });
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const wait = useCountdown();
@@ -28,9 +30,12 @@ export function CodeEntry({ callsign, email, pendingToken, admin = false, initia
     setBusy(true); setErr(null); setInfo(null);
     try {
       const clean = code.replace(/\s/g, '');
-      onVerified(verifyFn ? await verifyFn(clean) : (await api.verify(callsign, clean, pendingToken)).user);
+      const u = verifyFn ? await verifyFn(clean) : (await api.verify(callsign, clean, pendingToken)).user;
+      try { sessionStorage.removeItem(lockKey); } catch { /* ignore */ }
+      onVerified(u);
     } catch (ex) {
       setErr(errText(ex));
+      if (ex instanceof ApiError && ex.code === 'code_locked') { try { sessionStorage.setItem(lockKey, '1'); } catch { /* ignore */ } }
       if (ex instanceof ApiError && (ex.code === 'code_locked' || ex.code === 'code_expired' || ex.code === 'invalid_code')) setCode('');
       setBusy(false);
     }
@@ -38,9 +43,13 @@ export function CodeEntry({ callsign, email, pendingToken, admin = false, initia
   async function resend() {
     setErr(null); setInfo(null);
     try {
-      const r = resendFn ? await resendFn() : await api.resend(callsign, pendingToken);
+      const r = resendFn ? await resendFn() : await api.resend(callsign, pendingToken, lang);
       wait.start(r.resendAfter);
-      if (!('sent' in r) || r.sent !== false) setInfo(resentText ?? t('verify.resent'));
+      if (!('sent' in r) || r.sent !== false) {
+        setInfo(resentText ?? t('verify.resent'));
+        setErr(null);
+        try { sessionStorage.removeItem(lockKey); } catch { /* ignore */ }
+      }
     } catch (ex) { setErr(errText(ex)); }
   }
   return (

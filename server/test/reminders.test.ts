@@ -279,7 +279,7 @@ describe('session start reminder', () => {
     await tickAt(START + 9.1 * H);
     expect(mails(kind)).toHaveLength(1);
     const text = mails(kind)[0].text;
-    for (const part of ['YT26YOTA', '20m, 40m', 'SSB, CW', '10:00', '12:00', '11:00', '13:00', 'Europe/Belgrade', '48 hours', `${SITE}/my-slots`, 'Petar (YU1AAA)', emails.AUTO_NOTE.en])
+    for (const part of ['YT26YOTA', '20m: SSB; 40m: CW', '10:00', '12:00', '11:00', '13:00', 'Europe/Belgrade', '48 hours', `${SITE}/my-slots`, 'Petar (YU1AAA)', emails.AUTO_NOTE.en])
       expect(text).toContain(part);
     await app.close();
     await make();

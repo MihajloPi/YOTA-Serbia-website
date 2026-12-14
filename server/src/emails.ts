@@ -1,5 +1,6 @@
 import type { MailMessage } from './mail';
-import { fmtBand, fmtDeadline, fmtRangeSerbia, fmtRangeUtc, fmtSerbianClock, type Lang } from './format';
+import { comboShort, fmtBand, fmtDeadline, fmtInstantUtc, fmtRangeSerbia, fmtRangeUtc, type Lang } from './format';
+import { groupPairs } from './bookingRules';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const p = (s: string) => `<p>${esc(s).replace(/\n/g, '<br>')}</p>`;
@@ -43,17 +44,25 @@ const MODE_LABEL: Record<Lang, [string, string]> = { 'sr-Latn': ['Mod', 'Modovi'
 /** "Band" in the singular or plural. */
 const BAND_LABEL: Record<Lang, [string, string]> = { 'sr-Latn': ['Opseg', 'Opsezi'], hu: ['Sáv', 'Sávok'], en: ['Band', 'Bands'] };
 
-/** The one sentence that says WHICH session a log mail is about. */
-function sessionLine(lang: Lang, s: { station: string; startMs: number; endMs: number; bands?: string[]; modes?: string[]; mhz?: Record<string, string> }, kind: 'reminder' | 'strike'): string {
+/** What a booking or session holds. `pairs` (exact band/mode pairs) wins over `bands` x `modes`. */
+interface Tags { bands?: string[]; modes?: string[]; pairs?: { band: string; mode: string }[]; mhz?: Record<string, string> }
+const COMBO_LABEL: Record<Lang, string> = { 'sr-Latn': 'Opsezi i modovi', hu: 'Sávok és üzemmódok', en: 'Bands and modes' };
+
+function tagGroups(s: Tags) {
+  const pairs = s.pairs ?? (s.bands ?? []).flatMap((band) => (s.modes ?? []).map((mode) => ({ band, mode })));
+  return groupPairs(pairs);
+}
+/** Table rows for what is held: "Bands" + "Modes" when it is one band-set x mode-set, else one honest "Bands and modes" row. */
+function comboRows(lang: Lang, s: Tags): [string, string][] {
   const term = (v: string) => TERMS[lang][v] ?? v;
-  const what = [(s.bands ?? []).map((b) => fmtBand(term(b), s.mhz?.[b] ? { [term(b)]: s.mhz[b] } : undefined)).join(' + '), (s.modes ?? []).map(term).join(' + ')].filter(Boolean).join(' / ');
-  const where = what ? `${s.station} (${what})` : s.station;
-  const when = `${fmtRangeUtc(s.startMs, s.endMs, lang)} (${fmtSerbianClock(s.startMs, s.endMs, lang)})`;
-  return {
-    'sr-Latn': kind === 'reminder' ? `Ovaj podsetnik se odnosi na tvoj termin na ${where}, ${when}.` : `Ovo obaveštenje se odnosi na tvoj termin na ${where}, ${when}.`,
-    hu: kind === 'reminder' ? `Ez az emlékeztető a(z) ${where} hívójelen töltött időpontodra vonatkozik: ${when}.` : `Ez az értesítés a(z) ${where} hívójelen töltött időpontodra vonatkozik: ${when}.`,
-    en: kind === 'reminder' ? `This reminder is for your session on ${where}, ${when}.` : `This notice is for your session on ${where}, ${when}.`,
-  }[lang];
+  const bandName = (x: string) => fmtBand(term(x), s.mhz?.[x] ? { [term(x)]: s.mhz[x] } : undefined);
+  const groups = tagGroups(s);
+  if (groups.length === 0) return [];
+  if (groups.length === 1) {
+    const g = groups[0];
+    return [[BAND_LABEL[lang][g.bands.length > 1 ? 1 : 0], g.bands.map(bandName).join(', ')], [MODE_LABEL[lang][g.modes.length > 1 ? 1 : 0], g.modes.map(term).join(', ')]];
+  }
+  return [[COMBO_LABEL[lang], groups.map((g) => `${g.bands.map(bandName).join(', ')}: ${g.modes.map(term).join(', ')}`).join('; ')]];
 }
 
 /**
@@ -61,8 +70,14 @@ function sessionLine(lang: Lang, s: { station: string; startMs: number; endMs: n
  * "missed"; a session that has its log in time resets the count to 0; at 3 in a row booking is paused (login and
  * sending logs still work, the administrator can lift it).
  */
-function counterText(lang: Lang, n: number, pending: boolean): string {
+function counterText(lang: Lang, n: number, pending: boolean, banned = false): string {
   const next = n + 1;
+  if (banned)
+    return {
+      'sr-Latn': `Propustila su se ${n} roka za dnevnik zaredom, pa su rezervacije za tvoj nalog pauzirane. I dalje možeš da se prijaviš i šalješ dnevnike; administrator može da ukine pauzu.`,
+      hu: `${n} egymást követő naplóhatáridő maradt le, ezért a fiókodon a foglalás szünetel. Továbbra is beléphetsz és küldhetsz naplót; az adminisztrátor feloldhatja a szünetet.`,
+      en: `${n} log deadlines in a row were missed, so booking is paused for your account. You can still log in and send logs; the administrator can lift the pause.`,
+    }[lang];
   return {
     'sr-Latn': `Trenutno imaš ${n} od 3 propuštena dnevnika zaredom. Kad stigneš do 3, biće ti pauzirane rezervacije na sajtu (i dalje možeš da se prijaviš i šalješ dnevnike; administrator može da ukine pauzu). Dnevnik poslat na vreme za sledeći termin vraća brojač na nulu.${pending ? ` Ako i ovaj dnevnik propustiš, brojač postaje ${next} od 3.` : ''}`,
     hu: `Jelenleg ${n} / 3 egymást követő lekésett naplód van. Ha eléri a 3-at, a foglalás az oldalon szünetel (be tudsz lépni és naplót küldeni; az adminisztrátor feloldhatja a szünetet). A következő időszakra időben beküldött napló nullára állítja a számlálót.${pending ? ` Ha ezt a naplót is lekésed, a számláló ${next} / 3 lesz.` : ''}`,
@@ -84,7 +99,7 @@ export function verificationEmail(to: string, operator: Recipient, code: string,
   const t = {
     'sr-Latn': {
       subject: `Kod za potvrdu YOTA naloga: ${code}`,
-      intro: 'Dobro došli u YOTA decembar! Tvoj šestocifreni kod za potvrdu registracije je:',
+      intro: 'Dobrodošlica u YOTA decembar! Tvoj šestocifreni kod za potvrdu registracije je:',
       outro: 'Unesi ovaj kod na sajtu da aktiviraš nalog i rezervišeš svoje termine u etru. Kod važi 15 minuta. Ako se ova registracija ne tiče tebe, ignoriši ovu poruku.',
     },
     hu: {
@@ -129,18 +144,18 @@ export function verificationEmail(to: string, operator: Recipient, code: string,
 export function loginCodeEmail(to: string, operator: Recipient, code: string, minutes: number, changePasswordUrl: string, lang: Lang, site: string): MailMessage {
   const t = {
     'sr-Latn': {
-      subject: `Kod za prijavu na YOTA sajt: ${code}`,
-      intro: 'Da završiš prijavu na svoj YOTA nalog, unesi ovaj kod za prijavu:',
+      subject: `Sigurnosni kod za YOTA sajt: ${code}`,
+      intro: 'Da završiš prijavu na svoj YOTA nalog, unesi ovaj sigurnosni kod:',
       outro: `Kod važi ${minutes} minuta. Ako se ne radi o tvojoj prijavi, ne unosi kod i odmah promeni lozinku:`,
     },
     hu: {
-      subject: `YOTA bejelentkezési kódod: ${code}`,
-      intro: 'A YOTA fiókodba való bejelentkezés befejezéséhez írd be ezt a kódot:',
+      subject: `YOTA biztonsági kód: ${code}`,
+      intro: 'A YOTA fiókodba való bejelentkezés befejezéséhez írd be ezt a biztonsági kódot:',
       outro: `${minutes} percig érvényes. Ha nem te jelentkezel be, ne add meg a kódot, és változtasd meg azonnal a jelszavadat:`,
     },
     en: {
-      subject: `Your YOTA sign-in code: ${code}`,
-      intro: 'To finish signing in to your YOTA account, enter this sign-in code:',
+      subject: `Your YOTA security code: ${code}`,
+      intro: 'To finish signing in to your YOTA account, enter this security code:',
       outro: `It is valid for ${minutes} minutes. If this was not you, do not enter the code and change your password now:`,
     },
   }[lang];
@@ -199,12 +214,10 @@ export function bookingEmail(
 ): MailMessage {
   const term = (v: string) => TERMS[lang][v] ?? v;
   const range = fmtRangeUtc(b.startMs, b.endMs, lang);
-  const modeText = b.modes.map(term).join(', ');
-  const bandText = b.bands.map((x) => fmtBand(term(x), b.mhz?.[x] ? { [term(x)]: b.mhz[x] } : undefined)).join(', ');
-  const bandShort = b.bands.map(term).join('+');
+  const short = comboShort(lang, [{ bands: b.bands, modes: b.modes }], term);
   const t = {
     'sr-Latn': {
-      subject: `Potvrda termina: ${b.station} (${bandShort}, ${modeText})`,
+      subject: `Potvrda termina: ${b.station} (${short})`,
       intro: 'Tvoj termin u etru je uspešno rezervisan! Evo pregleda:',
       l: ['Pozivni znak stanice', 'Vreme', 'Opseg', 'Mod'],
       outro: 'Ne zaboravi da vodiš uredan elektronski dnevnik (ADIF) i pošalješ ga preko sajta, poštuješ satnicu i uživaš u prazničnom radu!',
@@ -213,7 +226,7 @@ export function bookingEmail(
       sign: '73 i srećna Nova godina,\nYOTA tim Srbija',
     },
     hu: {
-      subject: `Időpont visszaigazolása: ${b.station} (${bandShort}, ${modeText})`,
+      subject: `Időpont visszaigazolása: ${b.station} (${short})`,
       intro: 'Az adásidőd sikeresen lefoglalva! Íme a részletek:',
       l: ['Állomás hívójele', 'Időpont', 'Sáv', 'Üzemmód'],
       outro: 'Ne felejts el pontos elektronikus naplót (ADIF) vezetni és az oldalon keresztül elküldeni, tartsd be az időkeretet, és élvezd az ünnepi rádiózást!',
@@ -222,7 +235,7 @@ export function bookingEmail(
       sign: '73 és Boldog Új Évet,\nYOTA Csapat Szerbia',
     },
     en: {
-      subject: `Booking confirmed: ${b.station} (${bandShort}, ${modeText})`,
+      subject: `Booking confirmed: ${b.station} (${short})`,
       intro: 'Your operating block is confirmed! Here are the details:',
       l: ['Station callsign', 'Time', 'Band', 'Mode'],
       outro: 'Remember to keep an accurate electronic log (ADIF) and send it through the website, stick to your time slot, and enjoy the holiday operating!',
@@ -232,19 +245,32 @@ export function bookingEmail(
     },
   }[lang];
   const hi = GREET[lang]({ callsign: b.callsign, firstName: b.firstName });
-  // a block that starts within the lock window cannot be cancelled by the operator, so the email must not promise it
-  const locked = b.nowMs !== undefined && b.startMs - b.nowMs < b.lockHours * 3600_000;
-  const lock = locked ? {
-    'sr-Latn': `Termin počinje za manje od ${b.lockHours} h, pa ga ne možeš sam da otkažeš ili skratiš; ako ti je to potrebno, obrati se administratoru.`,
-    hu: `Az időpont ${b.lockHours} órán belül kezdődik, ezért nem tudod magad lemondani vagy rövidíteni; ha szükséges, kérd az adminisztrátort.`,
-    en: `This block starts in less than ${b.lockHours} hours, so you cannot cancel or shorten it yourself; if you need to, ask the site administrator.`,
-  }[lang] : {
-    'sr-Latn': `Termin možeš da otkažeš ili skratiš najkasnije ${b.lockHours} h pre početka svakog bloka; posle toga se obrati administratoru.`,
-    hu: `Az időpontot minden blokk kezdete előtt legkésőbb ${b.lockHours} órával mondhatod le vagy rövidítheted; utána kérd az adminisztrátort.`,
-    en: `You can cancel or shorten this booking until ${b.lockHours} hours before each block starts; after that, ask the site administrator.`,
-  }[lang];
+  // Only blocks that start inside the lock window are locked: all of them, none, or the first part ("bar deo").
+  const SLOT = 30 * 60_000;
+  const lockEnd = b.nowMs === undefined ? -Infinity : b.nowMs + b.lockHours * 3600_000;
+  const lastStart = b.endMs - SLOT;
+  const cutoff = Math.ceil(lockEnd / SLOT) * SLOT; // first block that is NOT locked
+  const lockState: 'none' | 'all' | 'part' = b.startMs >= lockEnd ? 'none' : lastStart < lockEnd ? 'all' : 'part';
+  const cut = Number.isFinite(cutoff) ? fmtInstantUtc(cutoff, lang) : "";
+  const lock = {
+    none: {
+      'sr-Latn': `Termin možeš da otkažeš ili skratiš najkasnije ${b.lockHours} h pre početka svakog bloka; posle toga se obrati administratoru.`,
+      hu: `Az időpontot minden blokk kezdete előtt legkésőbb ${b.lockHours} órával mondhatod le vagy rövidítheted; utána kérd az adminisztrátort.`,
+      en: `You can cancel or shorten this booking until ${b.lockHours} hours before each block starts; after that, ask the site administrator.`,
+    },
+    all: {
+      'sr-Latn': `Termin počinje za manje od ${b.lockHours} h, pa ga ne možeš da otkažeš ili skratiš samostalno; ako ti je to potrebno, obrati se administratoru.`,
+      hu: `Az időpont ${b.lockHours} órán belül kezdődik, ezért nem tudod magad lemondani vagy rövidíteni; ha szükséges, kérd az adminisztrátort.`,
+      en: `This block starts in less than ${b.lockHours} hours, so you cannot cancel or shorten it yourself; if you need to, ask the site administrator.`,
+    },
+    part: {
+      'sr-Latn': `Blokove koji počinju pre ${cut} više ne možeš da otkažeš ili skratiš samostalno (obrati se administratoru); ostale možeš najkasnije ${b.lockHours} h pre početka svakog bloka.`,
+      hu: `A(z) ${cut} előtt kezdődő blokkokat már nem tudod magad lemondani vagy rövidíteni (kérd az adminisztrátort); a többit minden blokk kezdete előtt legkésőbb ${b.lockHours} órával.`,
+      en: `Blocks that start before ${cut} can no longer be cancelled or shortened by you (ask the site administrator); you can cancel or shorten the later ones until ${b.lockHours} hours before each starts.`,
+    },
+  }[lockState][lang];
   const rows: [string, string][] = [
-    [t.l[0], b.station], [t.l[1], range], [SERBIA[lang], fmtRangeSerbia(b.startMs, b.endMs, lang)], [BAND_LABEL[lang][b.bands.length > 1 ? 1 : 0], bandText], [MODE_LABEL[lang][b.modes.length > 1 ? 1 : 0], modeText],
+    [t.l[0], b.station], [t.l[1], range], [SERBIA[lang], fmtRangeSerbia(b.startMs, b.endMs, lang)], ...comboRows(lang, { bands: b.bands, modes: b.modes, mhz: b.mhz }),
   ];
   const logUrl = mySlotsUrl.replace(/\/my-slots$/, '/send-log');
   return compose({
@@ -259,7 +285,7 @@ export function bookingEmail(
 /** To the site owner when an operator sends a log; the file is attached. */
 export function logNotificationEmail(
   to: string,
-  l: { operator: string; station: string; note: string; filename: string; qsos: number; size: number; content: Buffer; uploadedMs?: number; sessions?: { startMs: number; endMs: number; bands: string[]; modes: string[] }[]; mhz?: Record<string, string> },
+  l: { operator: string; station: string; note: string; filename: string; qsos: number; size: number; content: Buffer; uploadedMs?: number; sessions?: { startMs: number; endMs: number; bands: string[]; modes: string[]; pairs?: { band: string; mode: string }[] }[]; mhz?: Record<string, string> },
   adminUrl: string,
   lang: Lang,
   site: string,
@@ -269,15 +295,14 @@ export function logNotificationEmail(
     hu: { subject: `Új napló: ${l.operator} (${l.station})`, intro: 'Új napló érkezett (mellékletben).', l: ['Operátor', 'Állomás', 'QSO-k száma', 'Méret', 'Megjegyzés'] },
     en: { subject: `New log: ${l.operator} (${l.station})`, intro: 'A new log has arrived (attached).', l: ['Operator', 'Station', 'QSO count', 'Size', 'Note'] },
   }[lang];
-  const term = (v: string) => TERMS[lang][v] ?? v;
   const extra = {
     'sr-Latn': { sess: 'Termin', none: 'nijedan otvoren termin nije čekao ovaj dnevnik', fwd: 'Prosledi ovaj dnevnik glavnim organizatorima YOTA.', up: 'Poslato (UTC)' },
     hu: { sess: 'Időpont', none: 'egyetlen nyitott időpont sem várt erre a naplóra', fwd: 'Továbbítsd ezt a naplót a YOTA fő szervezőinek.', up: 'Beküldve (UTC)' },
     en: { sess: 'Session', none: 'no open session was waiting for this log', fwd: 'Please pass this log on to the main YOTA organisers.', up: 'Uploaded (UTC)' },
   }[lang];
   const sess = (l.sessions ?? []).map((x): [string, string] => {
-    const what = [x.bands.map((b) => fmtBand(term(b), l.mhz?.[b] ? { [term(b)]: l.mhz[b] } : undefined)).join(' + '), x.modes.map(term).join(' + ')].filter(Boolean).join(' / ');
-    return [extra.sess, `${l.station}${what ? ` (${what})` : ''}, ${fmtRangeUtc(x.startMs, x.endMs, lang)} (${fmtSerbianClock(x.startMs, x.endMs, lang)})`];
+    const what = comboRows(lang, { bands: x.bands, modes: x.modes, pairs: x.pairs, mhz: l.mhz }).map(([, v]) => v).join(' / ');
+    return [extra.sess, `${l.station}${what ? ` (${what})` : ''}, ${fmtRangeUtc(x.startMs, x.endMs, lang)} (${fmtRangeSerbia(x.startMs, x.endMs, lang)})`];
   });
   const rows: [string, string][] = [
     [t.l[0], l.operator], [t.l[1], l.station], ...(sess.length ? sess : ([[extra.sess, extra.none]] as [string, string][])),
@@ -294,7 +319,7 @@ export function logNotificationEmail(
   });
 }
 
-interface SessionInfo { operator: string; firstName?: string; station: string; startMs: number; endMs: number; bands?: string[]; modes?: string[]; mhz?: Record<string, string> }
+interface SessionInfo { operator: string; firstName?: string; station: string; startMs: number; endMs: number; bands?: string[]; modes?: string[]; pairs?: { band: string; mode: string }[]; mhz?: Record<string, string> }
 
 /** About an hour before a session: time to set up. */
 export function startReminderEmail(
@@ -327,11 +352,9 @@ export function startReminderEmail(
       manage: 'Your bookings:',
     },
   }[lang];
-  const term = (v: string) => TERMS[lang][v] ?? v;
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
   const rows: [string, string][] = [
-    [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [t.l[2], fmtRangeSerbia(s.startMs, s.endMs, lang)],
-    [BAND_LABEL[lang][s.bands.length > 1 ? 1 : 0], s.bands.map((x) => fmtBand(term(x), s.mhz?.[x] ? { [term(x)]: s.mhz[x] } : undefined)).join(', ')], [MODE_LABEL[lang][s.modes.length > 1 ? 1 : 0], s.modes.map(term).join(', ')],
+    [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [t.l[2], fmtRangeSerbia(s.startMs, s.endMs, lang)], ...comboRows(lang, s),
   ];
   return compose({
     to, lang, site,
@@ -379,17 +402,16 @@ export function logReminderEmail(
     },
   }[lang];
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
-  const about = sessionLine(lang, s, 'reminder');
   const counter = counterText(lang, s.strikes ?? 0, true);
   const rows: [string, string][] = [
-    [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [SERBIA[lang], fmtRangeSerbia(s.startMs, s.endMs, lang)], [t.l[2], fmtDeadline(s.deadlineMs, lang)],
+    [t.l[0], s.station], [t.l[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [SERBIA[lang], fmtRangeSerbia(s.startMs, s.endMs, lang)], ...comboRows(lang, s), [t.l[2], fmtDeadline(s.deadlineMs, lang)],
   ];
   return compose({
     to, lang, site,
     kind: 'reminder',
     subject: t.subject,
-    text: `${hi}\n\n${t.intro}\n\n${about}\n\n${lines(rows)}\n\n${t.send} ${logUrl}\n\n${LOG_RULE[lang]}\n\n${counter}\n\n${SIGN[lang]}`,
-    html: `${p(hi)}${p(t.intro)}${p(about)}${table(rows)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(LOG_RULE[lang])}${p(counter)}${p(SIGN[lang])}`,
+    text: `${hi}\n\n${t.intro}\n\n${lines(rows)}\n\n${t.send} ${logUrl}\n\n${LOG_RULE[lang]}\n\n${counter}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${table(rows)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(LOG_RULE[lang])}${p(counter)}${p(SIGN[lang])}`,
   });
 }
 
@@ -413,33 +435,40 @@ export function strikeEmail(to: string, s: SessionInfo & { strikes: number }, lo
     },
   }[lang];
   const hi = GREET[lang]({ callsign: s.operator, firstName: s.firstName });
-  const when = `${sessionLine(lang, s, 'strike')}\n\n${fmtRangeUtc(s.startMs, s.endMs, lang)}\n${SERBIA[lang]}: ${fmtRangeSerbia(s.startMs, s.endMs, lang)}\n\n${counterText(lang, s.strikes, false)}`;
+  const L3 = { 'sr-Latn': ['Pozivni znak stanice', 'Tvoj termin'], hu: ['Állomás hívójele', 'Az időpontod'], en: ['Station callsign', 'Your session'] }[lang];
+  const rows: [string, string][] = [[L3[0], s.station], [L3[1], fmtRangeUtc(s.startMs, s.endMs, lang)], [SERBIA[lang], fmtRangeSerbia(s.startMs, s.endMs, lang)], ...comboRows(lang, s)];
+  const counter = counterText(lang, s.strikes, false, s.strikes >= 3);
   return compose({
     to, lang, site,
     kind: 'strike',
     subject: t.subject,
-    text: `${hi}\n\n${t.intro}\n\n${when}\n\n${t.send} ${logUrl}\n\n${SIGN[lang]}`,
-    html: `${p(hi)}${p(t.intro)}${p(when)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(SIGN[lang])}`,
+    text: `${hi}\n\n${t.intro}\n\n${lines(rows)}\n\n${counter}\n\n${t.send} ${logUrl}\n\n${SIGN[lang]}`,
+    html: `${p(hi)}${p(t.intro)}${table(rows)}${p(counter)}<p>${esc(t.send)} <a href="${esc(logUrl)}">${esc(logUrl)}</a></p>${p(SIGN[lang])}`,
   });
 }
 
 /** Booking paused after three missed deadlines in a row: to the operator. */
-export function banEmail(to: string, operator: Recipient, logUrl: string, lang: Lang, site: string): MailMessage {
-  const count = counterText(lang, 3, false);
+export function banEmail(to: string, operator: Recipient, logUrl: string, lang: Lang, site: string, cancelledBlocks = 0): MailMessage {
+  const count = counterText(lang, 3, false, true);
+  const cancelled = {
+    'sr-Latn': cancelledBlocks > 0 ? ` Tvoji budući termini (${cancelledBlocks}) su otkazani.` : '',
+    hu: cancelledBlocks > 0 ? ` A jövőbeli időpontjaidat (${cancelledBlocks}) töröltük.` : '',
+    en: cancelledBlocks > 0 ? ` Your future bookings (${cancelledBlocks} blocks) have been cancelled.` : '',
+  }[lang];
   const t = {
     'sr-Latn': {
       subject: 'Rezervacije za tvoj nalog su pauzirane',
-      intro: 'Tri roka za dnevnik zaredom su propuštena, pa su rezervacije za tvoj nalog pauzirane, a tvoji budući termini su otkazani. I dalje možeš da se prijaviš i pošalješ dnevnike. Administrator sajta može ponovo da ti omogući rezervacije.',
+      intro: `Tri roka za dnevnik zaredom su propuštena, pa su rezervacije za tvoj nalog pauzirane.${cancelled} I dalje možeš da se prijaviš i pošalješ dnevnike. Administrator sajta može ponovo da ti omogući rezervacije.`,
       send: 'Pošalji dnevnik:',
     },
     hu: {
       subject: 'A fiókodon a foglalás szünetel',
-      intro: 'Egymás után három naplóhatáridőt lekéstél, ezért a fiókodon a foglalás szünetel, és a jövőbeli időpontjaidat töröltük. Továbbra is beléphetsz és küldhetsz naplót. Az oldal adminisztrátora újra engedélyezheti a foglalást.',
+      intro: `Egymás után három naplóhatáridőt lekéstél, ezért a fiókodon a foglalás szünetel.${cancelled} Továbbra is beléphetsz és küldhetsz naplót. Az oldal adminisztrátora újra engedélyezheti a foglalást.`,
       send: 'Napló küldése:',
     },
     en: {
       subject: 'Booking is paused for your account',
-      intro: 'Three log deadlines in a row were missed, so booking is paused for your account and your future bookings have been cancelled. You can still log in and send logs. The site administrator can restore booking.',
+      intro: `Three log deadlines in a row were missed, so booking is paused for your account.${cancelled} You can still log in and send logs. The site administrator can restore booking.`,
       send: 'Send your log:',
     },
   }[lang];

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { type Ctx, requireUser, requireVerified } from '../ctx';
 import { bookingEmail } from '../emails';
+import { LANGS, type Lang } from '../format';
 import {
   type ExistingBooking,
   type RuleError,
@@ -157,6 +158,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     if (q.station !== undefined && (typeof q.station !== 'string' || q.station.length > 20))
       return reply.code(400).send({ error: 'invalid_station', message: 'station must be a single callsign.' });
     if (q.station) {
+      if (!cfg.callsigns.includes(q.station.toUpperCase())) return reply.code(400).send({ error: 'invalid_station', message: 'Unknown station callsign.' });
       sql += ' AND b.station_callsign = ?';
       params.push(q.station.toUpperCase());
     }
@@ -217,7 +219,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
             u.email,
             { callsign: u.callsign, firstName: u.firstName, station, bands, modes, mhz: cfg.bandMhz, startMs: sl.slots[0], endMs: sl.slots[sl.slots.length - 1] + SLOT_MS, lockHours: cfg.cancelLockHours, nowMs: ctx.now() },
             `${ctx.publicUrl.replace(/\/+$/, '')}/my-slots`,
-            u.lang,
+            LANGS.includes(b.lang as Lang) ? (b.lang as Lang) : u.lang, // the language of the page that booked, else the account's
             ctx.publicUrl,
           ),
         );

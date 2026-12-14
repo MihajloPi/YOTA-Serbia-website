@@ -145,6 +145,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   });
   app.setErrorHandler((err: FastifyError, req, reply) => {
     const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') req.raw.resume(); // chunked body over the limit: drain it
     if (status >= 500) {
       req.log.error(err);
       return reply.code(500).send({ error: 'internal_error', message: 'Internal server error.' });
@@ -155,6 +156,16 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
 
   // Decided by the MATCHED route, never by the raw URL (a percent-encoded path such as /%61pi/... must not slip past).
   const isApiRoute = (req: { routeOptions?: { url?: string } }) => (req.routeOptions?.url ?? '').startsWith('/api/');
+  // A body announced as bigger than the route allows gets a clean JSON 413 at once; the rest is read and discarded so
+  // the client receives the answer instead of a reset connection (any route, known or not).
+  app.addHook('onRequest', async (req, reply) => {
+    const announced = Number(req.headers['content-length']);
+    const limit = req.routeOptions?.bodyLimit ?? app.initialConfig.bodyLimit;
+    if (Number.isFinite(announced) && announced > limit) {
+      req.raw.resume();
+      return reply.code(413).send({ error: 'payload_too_large', message: 'Request body is too large.' });
+    }
+  });
   app.addHook('onRequest', async (req, reply) => {
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && isApiRoute(req)) {
       const wait = ctx.limiters.writeIp.hit(req.ip);
@@ -222,9 +233,11 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
   if (serveSpa) await app.register(fastifyStatic, { root: webRoot!, wildcard: false, index: ['index.html'] });
   app.setNotFoundHandler((req, reply) => {
     // only extension-less routes are SPA routes; a missing file (/assets/x.js, /favicon.ico, /x.png) is a real 404
-    const path = req.url.split('?')[0];
+    let path = req.url.split('?')[0];
+    try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+    const isApi = path === '/api' || path.startsWith('/api/');
     const fileLike = /\.[A-Za-z0-9]+$/.test(path) || path.startsWith('/assets/');
-    if (serveSpa && (req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/api/') && !fileLike) return reply.sendFile('index.html');
+    if (serveSpa && (req.method === 'GET' || req.method === 'HEAD') && !isApi && !fileLike) return reply.sendFile('index.html');
     return reply.code(404).send({ error: 'not_found', message: 'Not found.' });
   });
   return { app, ctx, db };

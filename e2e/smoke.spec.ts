@@ -73,7 +73,7 @@ async function bookRange(page: Page, from: string, to: string, band = '20m', mod
   if (hit) {
     const box = (await slot(page, from).boundingBox())!;
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.getByRole('button', { name: 'Book this time on another band/mode' }).click();
+    await page.getByRole('button', { name: 'Book this time' }).click();
   } else {
     await slot(page, from).click();
     await slot(page, to).click();
@@ -166,7 +166,7 @@ test('drag-select with the mouse and partial cancel (trim the first block)', asy
   await u.page.getByRole('button', { name: 'Cancel', exact: true }).click();
   // trim: cancel only the first 30-minute block
   await u.page.locator('.tl-block.own .tl-manage').click();
-  await u.page.getByRole('button', { name: 'Only the first' }).click();
+  await u.page.getByRole('dialog').getByLabel(/^Start at/).selectOption({ index: 1 });
   await expect(u.page.getByRole('dialog')).toContainText('Blocks to cancel: 1 of 3');
   await u.page.getByRole('button', { name: 'Cancel selected' }).click();
   const mine = await u.page.request.get('/api/my/bookings');
@@ -385,9 +385,8 @@ test('a block starting within 12 hours warns before booking and is locked afterw
   await pickModes(dlg, ['FM']);
   await dlg.getByRole('button', { name: 'Confirm booking' }).click();
   await expect(u.page.locator('.tl-block.own')).toHaveCount(1);
-  await u.page.locator('.tl-block.own .tl-manage').click();
-  await expect(dlg).toContainText('ask the admin');
-  await expect(dlg.getByRole('button', { name: 'Cancel selected' })).toBeDisabled();
+  await expect(u.page.locator('.tl-block.own .tl-lock')).toBeVisible(); // locked: lock icon instead of the cancel/trim button
+  await expect(u.page.locator('.tl-block.own .tl-manage')).toHaveCount(0);
   await u.page.goto('/my-slots');
   await expect(u.page.getByText('Locked', { exact: true })).toBeVisible();
   await expect(u.page.getByRole('button', { name: 'Cancel / trim' })).toHaveCount(0);

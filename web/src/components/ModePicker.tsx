@@ -17,6 +17,10 @@ export function ModePicker({ value, onChange, state }: { value: string[]; onChan
   return (
     <fieldset className="field mode-picker">
       <legend>{t('book.modes')}</legend>
+      <div className="pick-tools">
+        <button type="button" className="btn small" onClick={() => onChange(config!.modes.filter((m) => value.includes(m) || !state?.(m)))}>{t('book.all')}</button>
+        <button type="button" className="btn small" onClick={() => onChange([])}>{t('book.clear')}</button>
+      </div>
       <div className="mode-chips">
         {config!.modes.map((m) => {
           const st = state?.(m) ?? null;

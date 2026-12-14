@@ -59,3 +59,38 @@ export function fmtRangeUtc(startMs: number, endMs: number, lang: Lang = 'en'): 
   const midnight = endMs % DAY === 0;
   return `${dayLabel(startMs, lang)} ${hm(startMs)}-${hm(endMs)} UTC${midnight ? ` (${dayLabel(endMs, lang)})` : ''}`;
 }
+
+/** "14 bands", "8 modova": a count with its noun in the right plural form (Serbian has three forms, Hungarian keeps the singular after a number). */
+export function countLabel(lang: Lang, kind: 'band' | 'mode', n: number): string {
+  if (lang === 'hu') return `${n} ${kind === 'band' ? 'sáv' : 'üzemmód'}`;
+  if (lang === 'en') return `${n} ${kind}${n === 1 ? '' : 's'}`;
+  const one = n % 10 === 1 && n % 100 !== 11;
+  const few = n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14);
+  if (kind === 'band') return `${n} ${one ? 'opseg' : 'opsega'}`;
+  return `${n} ${one ? 'mod' : few ? 'moda' : 'modova'}`;
+}
+
+export interface PairGroup { bands: string[]; modes: string[] }
+const COMBO_WORD: Record<Lang, string> = { 'sr-Latn': 'kombinacija opsega i moda', hu: 'sáv-üzemmód kombináció', en: 'band/mode combinations' };
+
+/**
+ * One short phrase for what is held, never more than is really booked. A single band x mode group up to 3 x 3 is spelled
+ * out ("20m+40m CW+SSB"); a bigger one becomes "14 bands, 8 modes"; several different groups are spelled out when small
+ * ("20m CW, 40m SSB") else counted as combinations ("12 band/mode combinations").
+ */
+export function comboShort(lang: Lang, groups: PairGroup[], name: (v: string) => string = (v) => v): string {
+  const nameAll = (xs: string[]) => xs.map(name).join('+');
+  if (groups.length === 1) {
+    const g = groups[0];
+    return g.bands.length <= 3 && g.modes.length <= 3 ? `${nameAll(g.bands)} ${nameAll(g.modes)}` : `${countLabel(lang, 'band', g.bands.length)}, ${countLabel(lang, 'mode', g.modes.length)}`;
+  }
+  const small = groups.length <= 3 && groups.every((g) => g.bands.length <= 2 && g.modes.length <= 2);
+  if (small) return groups.map((g) => `${nameAll(g.bands)} ${nameAll(g.modes)}`).join(', ');
+  const total = groups.reduce((n, g) => n + g.bands.length * g.modes.length, 0);
+  return `${total} ${COMBO_WORD[lang]}`;
+}
+
+/** One instant in UTC, e.g. "Thu 10 Dec 12:00 UTC". */
+export function fmtInstantUtc(ms: number, lang: Lang = 'en'): string {
+  return `${dayLabel(ms, lang)} ${hm(ms)} UTC`;
+}

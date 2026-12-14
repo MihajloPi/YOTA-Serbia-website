@@ -108,3 +108,19 @@ export function toIsoUtc(ms: number): string {
   return new Date(ms).toISOString().replace('.000Z', 'Z');
 }
 
+
+/** "2026-12-10T14:30" (the value of a datetime-local input) for an instant, as the wall clock of tz. */
+export function toWall(ms: number, tz: string): string {
+  const p = parts(ms, tz);
+  const z = (n: number) => String(n).padStart(2, '0');
+  return `${p.y}-${z(p.mo)}-${z(p.d)}T${z(p.h)}:${z(p.mi)}`;
+}
+/** The instant for a datetime-local value read as the wall clock of tz; null when it is not a complete date and time. */
+export function fromWall(v: string, tz: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(v);
+  if (!m) return null;
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  let g = wall - offsetMs(wall, tz);
+  g = wall - offsetMs(g, tz);
+  return Number.isFinite(g) ? g : null;
+}

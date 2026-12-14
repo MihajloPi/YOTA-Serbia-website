@@ -309,6 +309,8 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
       db.prepare("DELETE FROM email_codes WHERE user_id = ? AND purpose = 'verify'").run(user.id);
     })();
     startSession(reply, user.id);
+    // the browser that just proved its mailbox is remembered like after a login code (never for the admin account)
+    if (user.callsign !== ADMIN_USERNAME) rememberBrowser(req, reply, user.id);
     return { user: publicUser({ ...user, email_verified: 1 }) };
   });
 
@@ -323,7 +325,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const u = callsign ? byName(callsign) : undefined;
     if (u && u.email_verified === 0 && mayVerify(req, u, b.pendingToken)) {
       const address = mailAddressOf(u);
-      if (address) sendVerifyCode({ id: u.id, callsign: u.callsign, email: address, lang: u.lang, firstName: u.first_name });
+      if (address) sendVerifyCode({ id: u.id, callsign: u.callsign, email: address, lang: uiLang(b.lang) ?? u.lang, firstName: u.first_name });
     }
     return { ok: true, resendAfter: RESEND_COOLDOWN_MS / 1000 };
   });
@@ -348,7 +350,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     limiters.loginIpCallsign.reset(k1);
     if (row.email_verified === 0 && row.legacy === 0) {
       const address = mailAddressOf(row);
-      if (address) sendVerifyCode({ id: row.id, callsign: row.callsign, email: address, lang: row.lang, firstName: row.first_name });
+      if (address) sendVerifyCode({ id: row.id, callsign: row.callsign, email: address, lang: uiLang(b.lang) ?? row.lang, firstName: row.first_name });
       return bad(reply, 403, 'email_unverified', 'Confirm your email address first: enter the code we sent you.', {
         needsVerification: true,
         callsign: row.callsign,
@@ -431,13 +433,16 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   }
 
   /** The challenge of this browser (token from the page + binder cookie), or null. A wrong token never touches any counter. */
-  function challengeOf(req: FastifyRequest, token: unknown): ChallengeRow | null {
+  function challengeOf(req: FastifyRequest, token: unknown): ChallengeRow | 'replaced' | null {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
     const row = db.prepare('SELECT * FROM login_challenges WHERE token_hash = ?').get(hashToken(token, ctx.secret)) as ChallengeRow | undefined;
+    if (!row) return null;
     const binder = req.cookies[LOGIN_COOKIE];
-    if (!row || !binder || !safeEqualHex(hashToken(binder, ctx.secret), row.binder_hash)) return null;
+    // a second sign-in in this browser (another tab) replaced the binder cookie: the first tab's code is superseded
+    if (!binder || !safeEqualHex(hashToken(binder, ctx.secret), row.binder_hash)) return 'replaced';
     return row;
   }
+  const replacedMsg = 'This code was replaced by a newer one (another sign-in started in this browser).';
 
   app.post('/api/auth/login/verify', async (req, reply) => {
     const ipWait = limiters.authIp.hit(req.ip);
@@ -445,6 +450,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const code = typeof b.code === 'string' ? b.code.replace(/\s/g, '') : '';
     const row = challengeOf(req, b.challenge);
+    if (row === 'replaced') return bad(reply, 400, 'code_replaced', replacedMsg);
     if (!row) return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
     if (!/^\d{6}$/.test(code)) return bad(reply, 400, 'invalid_code', 'That code is not correct.', { attemptsLeft: Math.max(0, MAX_CODE_ATTEMPTS - row.attempts) });
     const now = ctx.now();
@@ -477,6 +483,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const ipWait = limiters.authIp.hit(req.ip);
     if (ipWait) return tooMany(reply, ipWait);
     const row = challengeOf(req, (req.body as { challenge?: unknown } | null)?.challenge);
+    if (row === 'replaced') return bad(reply, 400, 'code_replaced', replacedMsg);
     if (!row) return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
     const now = ctx.now();
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) as UserRow | undefined;
@@ -509,6 +516,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const mailWait = limiters.mailIp.hit(req.ip);
     if (mailWait) return tooMany(reply, mailWait);
     const id = (req.body as { identifier?: unknown } | null)?.identifier;
+    const pageLang = uiLang((req.body as { lang?: unknown } | null)?.lang);
     let u: UserRow | undefined;
     if (typeof id === 'string') {
       const email = id.includes('@') ? normalizeEmail(id) : null;
@@ -532,7 +540,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
           );
         })();
         const link = `${ctx.publicUrl.replace(/\/+$/, '')}/reset-password?token=${encodeURIComponent(token)}`;
-        ctx.mailer.enqueue(resetEmail(to, { callsign: u.callsign, firstName: u.first_name }, link, asLang(u.lang), ctx.publicUrl));
+        ctx.mailer.enqueue(resetEmail(to, { callsign: u.callsign, firstName: u.first_name }, link, pageLang ?? asLang(u.lang), ctx.publicUrl));
       }
     }
     return { ok: true };
@@ -605,7 +613,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const owner = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number } | undefined;
     if (owner && owner.id !== u.id) return bad(reply, 409, 'email_taken', 'That email address is already registered.');
     if (u.email !== email) db.prepare("UPDATE users SET email = ? WHERE id = ?").run(email, u.id);
-    const r = sendVerifyCode({ id: u.id, callsign: u.callsign, email, lang: u.lang, firstName: u.firstName }, u.email !== email);
+    const r = sendVerifyCode({ id: u.id, callsign: u.callsign, email, lang: uiLang((req.body as { lang?: unknown } | null)?.lang) ?? u.lang, firstName: u.firstName }, u.email !== email);
     if (r === 'limited') return tooMany(reply, 3600);
     return { ok: true, resendAfter: RESEND_COOLDOWN_MS / 1000, email };
   });

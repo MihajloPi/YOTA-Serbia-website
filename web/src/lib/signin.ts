@@ -1,6 +1,6 @@
 import { useApp } from './state';
 import { useI18n } from '../i18n';
-import { api, type User } from './api';
+import type { User } from './api';
 import { readPrefs } from './prefs';
 
 const CHOSEN = 'langChosen';
@@ -13,7 +13,8 @@ export const langIsExplicit = (): boolean => {
 
 /**
  * After login/verification: on a device where the user has not just picked a language, apply the account's saved
- * one; if they did pick one, store it on the account so emails follow it.
+ * one. A language picked in the UI is kept for the page but NEVER written to the account (that is only done in the
+ * account area); emails triggered by a page action carry the page language with the request instead.
  */
 export function useSignIn(): (u: User) => void {
   const { setUser } = useApp();
@@ -21,8 +22,7 @@ export function useSignIn(): (u: User) => void {
   return (u) => {
     setUser(u);
     if (u.lang === lang) return;
-    if (langIsExplicit()) void api.setLang(lang).catch(() => undefined);
-    else setLang(u.lang);
+    if (!langIsExplicit()) setLang(u.lang);
   };
 }
 

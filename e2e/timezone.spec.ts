@@ -28,7 +28,7 @@ test('a device clock that is far off shows a warning and the header keeps the se
   const page = await ctx.newPage();
   await page.addInitScript(() => { const real = Date.now.bind(Date); Date.now = () => real() + 10 * 60_000; });
   await page.goto('/');
-  await expect(page.getByRole('status').filter({ hasText: /device clock is about 1\d min off/ })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: /device clock is about 1\d minutes off/ })).toBeVisible();
   await expect.poll(async () => {
     const utc = (await page.locator('.clock').first().innerText()).match(/\d\d:\d\d:\d\d/)![0];
     const n = new Date();

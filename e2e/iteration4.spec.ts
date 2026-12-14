@@ -74,7 +74,7 @@ test('one booking with two modes: stripes, text, details, alongside, cancel free
   await expect(b.page.getByRole('dialog')).toContainText('CW');
   await expect(b.page.getByRole('dialog')).toContainText('FT8');
   // a different mode on the same band at the same time is accepted ("alongside"); the same mode is refused with both clashes named
-  await b.page.getByRole('button', { name: 'Book this time on another band/mode' }).click();
+  await b.page.getByRole('button', { name: 'Book this time' }).click();
   await pickBands(b.page.getByRole('dialog'), ['20m']);
   // the dialog already greys what A holds at this time; the server would refuse it too (checked in the API tests)
   const bdlg = b.page.getByRole('dialog');

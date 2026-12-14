@@ -302,3 +302,26 @@ th { color: var(--color-text-muted); font-size: 0.8rem; text-transform: uppercas
 .mode-pick.off.mine { border-color: var(--color-accent, currentColor); }
 .chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .hint.bad { color: var(--color-danger, var(--color-text)); font-weight: 700; }
+.chip-groups { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.tl-stripes i.tl-multi { flex: 1 1 100%; border-left: 0; }
+.tl-block .bgroup { white-space: nowrap; }
+.tl-block.multi .bgroup { display: inline-flex; flex-wrap: nowrap; column-gap: 0.3em; }
+.tl-lock { position: absolute; z-index: 1; top: 3px; right: 4px; display: inline-flex; color: var(--band-text); opacity: 0.85; pointer-events: none; }
+.tl-block.own:has(.tl-lock) { padding-right: 26px; }
+.time-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0 12px; margin-top: 10px; }
+.pick-tools { display: flex; gap: 8px; margin: 2px 0 8px; }
+.slot-detail summary { cursor: pointer; color: var(--color-accent); min-height: 24px; }
+.slot-detail ul { margin: 6px 0 0; padding-left: 20px; }
+/* round 5 fixes: compact rules box, recap line, compact cookie notice, 44 px targets, theme label */
+.rules-top { position: static; border-bottom: 0; padding: 0; margin: 0 0 8px; font-size: 0.9rem; }
+.rules-top details summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; color: var(--color-accent); }
+.rules-top .notice { margin: 0 0 6px; }
+.modal-actions .recap { margin: 0 0 8px; font-weight: 700; overflow-wrap: anywhere; }
+.signout-all { margin-top: 16px; }
+.cookie-notice { font-size: 0.85rem; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); gap: 6px 12px; }
+.cookie-notice .linkbtn, .footer-link { min-height: 44px; padding: 0 6px; }
+.cookie-notice .btn { min-height: 44px; }
+@media (max-width: 599px) { .cookie-notice { position: static; border-top: 0; border-bottom: 1px solid var(--color-border); } }
+@media (pointer: coarse) { .nav a, .nav .linklike, .brand { min-height: 44px; display: inline-flex; align-items: center; } }
+.theme-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.theme-lab { font-size: 0.85rem; color: var(--color-text-muted); }

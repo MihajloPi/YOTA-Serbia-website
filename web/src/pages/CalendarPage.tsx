@@ -11,7 +11,7 @@ import { FeedLinks } from '../components/FeedLinks';
 import { modePattern } from '../lib/bands';
 import { useTerm } from '../lib/terms';
 import { clearSelection, readSelection, saveSelection } from '../lib/signin';
-import { SLOT_MS, isoDay } from '../lib/time';
+import { SLOT_MS, isoDay, zoneTag } from '../lib/time';
 import type { Span } from '../lib/spans';
 import { readPrefs, savePrefs } from '../lib/prefs';
 import { nowMs } from '../lib/clock';
@@ -46,6 +46,12 @@ export function CalendarPage() {
     if (!user || !user.emailVerified) { saveSelection({ station, startMs: s, endMs: e }); nav(user ? '/verify-email' : '/login'); return; }
     setBooking({ s, e, station, avoid });
   }
+  /** "Book a time": the next free half hour (or the start of the event), the dialog has typed start/end fields. */
+  function bookTyped() {
+    const lo = Date.parse(config!.startUtc);
+    const from = Math.max(lo, Math.ceil(nowMs() / SLOT_MS) * SLOT_MS);
+    book(from, from + 2 * SLOT_MS);
+  }
   /** "Book this time on another band/mode": the part of that booking which is still bookable. */
   function bookOther(span: Span) {
     const from = Math.max(span.startMs, Math.floor(nowMs() / SLOT_MS) * SLOT_MS);
@@ -63,7 +69,8 @@ export function CalendarPage() {
             <button key={c} role="tab" aria-selected={c === station} onClick={() => { localStorage.setItem('lastStation', c); savePrefs({ station: c }); setParams({ station: c }); }}>{c}</button>
           ))}
         </div>
-        <span className="muted">{tzMode === 'utc' ? t('cal.showingUtc') : t('cal.showingLocal', { zone: localTz })}</span>
+        <button type="button" className="btn small primary" onClick={bookTyped}>{t('cal.bookTime')}</button>
+        <span className="muted">{tzMode === 'utc' ? t('cal.showingUtc') : t('cal.showingLocal', { zone: zoneTag(localTz, nowMs()) })}</span>
       </div>
       <p className="muted">{t(station === config.callsigns[0] ? 'cal.descFirst' : 'cal.descOther', { station })}</p>
       <details className="help-details">

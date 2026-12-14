@@ -1,4 +1,5 @@
-import type { Block } from './bookingRules';
+import { groupPairs, type Block } from './bookingRules';
+import { comboShort, fmtBand } from './format';
 
 function esc(s: string): string {
   // eslint-disable-next-line no-control-regex
@@ -27,7 +28,7 @@ function stamp(ms: number): string {
   return new Date(ms).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
 }
 
-export function buildIcs(station: string, year: number, blocks: Block[], nowMs: number): string {
+export function buildIcs(station: string, year: number, blocks: Block[], nowMs: number, mhz?: Record<string, string>, bandOrder: string[] = [], modeOrder: string[] = []): string {
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -40,14 +41,20 @@ export function buildIcs(station: string, year: number, blocks: Block[], nowMs: 
     'X-PUBLISHED-TTL:PT1H',
   ];
   for (const b of blocks) {
+    const groups = groupPairs(b.pairs, bandOrder, modeOrder);
+    // what is held, in words that never claim more than the pairs really booked
+    const detail =
+      groups.length === 1
+        ? `Bands: ${groups[0].bands.map((x) => fmtBand(x, mhz)).join(', ')}; Modes: ${groups[0].modes.join(', ')}.`
+        : `Bands and modes: ${groups.map((g) => `${g.bands.map((x) => fmtBand(x, mhz)).join(', ')}: ${g.modes.join(', ')}`).join('; ')}.`;
     lines.push(
       'BEGIN:VEVENT',
-      `UID:${station}-${b.userCallsign}-${b.bands.join('+')}-${b.modes.join('+')}-${stamp(b.startMs)}@yota-serbia`,
+      `UID:${station}-${b.userCallsign}-${b.pairs.map((p) => `${p.band}/${p.mode}`).join('+')}-${stamp(b.startMs)}@yota-serbia`,
       `DTSTAMP:${stamp(nowMs)}`,
       `DTSTART:${stamp(b.startMs)}`,
       `DTEND:${stamp(b.endMs)}`,
-      `SUMMARY:${esc(`${station}: ${b.userCallsign} ${b.bands.join('+')} ${b.modes.join('+')}`)}`,
-      `DESCRIPTION:${esc(`Operator ${b.userCallsign} on ${station}, ${b.bands.join(', ')} ${b.modes.join(', ')}. Times are UTC.${b.note ? ` Note: ${b.note}` : ''}`)}`,
+      `SUMMARY:${esc(`${station}: ${b.userCallsign} ${comboShort('en', groups)}`)}`,
+      `DESCRIPTION:${esc(`Operator ${b.userCallsign} on ${station}. ${detail} Times are UTC.${b.note ? ` Note: ${b.note}` : ''}`)}`,
       'END:VEVENT',
     );
   }

@@ -16,7 +16,7 @@ npm run build && npm start        # production-like, http://localhost:3000
 
 ## Reading codes while testing
 
-With `MAIL_DEV=true` and `NODE_ENV` not `production`, `GET /api/dev/outbox?to=<email>&kind=verify|reset|booking|login` returns captured mail with the code in `secret` (`kind=login` for login security codes). Never expose such a server publicly.
+With `MAIL_DEV=true` and `NODE_ENV` not `production`, `GET /api/dev/outbox?to=<email>&kind=verify|login|reset|booking|start-reminder|reminder|strike|ban|ban-admin|log` returns captured mail with the code in `secret` (`kind=login` for login security codes). Never expose such a server publicly.
 
 `RATE_LIMIT_RELAX=<n>` raises per-IP limits for tests and is ignored in production.
 

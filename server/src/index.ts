@@ -73,6 +73,7 @@ const { app, ctx } = await buildApp({
   dbPath,
   galleryDir: process.env.GALLERY_DIR ? resolve(process.env.GALLERY_DIR) : undefined,
   logDir: process.env.LOG_DIR ? resolve(process.env.LOG_DIR) : undefined,
+  webRoot: process.env.WEB_ROOT ? resolve(process.env.WEB_ROOT) : undefined, // default web/dist; the e2e run points it at a private build
   secret: secret || 'insecure-dev-secret',
   adminEmail,
   publicUrl: publicUrl.url,

@@ -30,7 +30,7 @@ export function useErrorText(): (e: unknown) => string {
       return clashes
         .map((c) => {
           const key: Key = c.kind === 'slot' ? 'err.conflict_slot' : e.code === 'conflict_self' ? 'err.conflict_self' : 'err.conflict_operator';
-          return t(key, { station: c.station, band: (c.bands?.length ? c.bands : [c.band]).map(term).join('+'), mode: (c.modes?.length ? c.modes : [c.mode]).map(term).join('+'), callsign: c.callsign, range: rangeText(c.rangeStart, c.rangeEnd) });
+          return t(key, { station: c.station, band: (c.bands?.length ? c.bands : [c.band]).map(term).join(', '), mode: (c.modes?.length ? c.modes : [c.mode]).map(term).join(', '), callsign: c.callsign, range: rangeText(c.rangeStart, c.rangeEnd) });
         })
         .concat(e.code === 'conflict_slot' ? [t('err.conflict_hint')] : [])
         .join('\n');

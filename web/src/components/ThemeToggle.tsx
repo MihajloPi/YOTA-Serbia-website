@@ -11,6 +11,8 @@ export function ThemeToggle() {
   const { t } = useI18n();
   const [pref, setPref] = useState<Pref>(() => window.yotaTheme?.get() ?? 'system');
   return (
+    <label className="theme-wrap">
+    <span className="theme-lab">{t('theme.label')}</span>
     <select
       className="theme-select"
       aria-label={t('theme.label')}
@@ -22,5 +24,6 @@ export function ThemeToggle() {
       <option value="dark">{t('theme.dark')}</option>
       <option value="system">{t('theme.system')}</option>
     </select>
+    </label>
   );
 }

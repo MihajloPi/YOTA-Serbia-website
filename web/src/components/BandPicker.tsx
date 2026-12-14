@@ -13,6 +13,10 @@ export function BandPicker({ value, onChange, state }: { value: string[]; onChan
   return (
     <fieldset className="field mode-picker band-picker">
       <legend>{t('book.bands')}</legend>
+      <div className="pick-tools">
+        <button type="button" className="btn small" onClick={() => onChange(config!.bands.filter((b) => value.includes(b) || !state?.(b)))}>{t('book.all')}</button>
+        <button type="button" className="btn small" onClick={() => onChange([])}>{t('book.clear')}</button>
+      </div>
       <div className="mode-chips">
         {config!.bands.map((b) => {
           const st = state?.(b) ?? null;

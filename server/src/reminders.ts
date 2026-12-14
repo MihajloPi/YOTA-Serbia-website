@@ -45,6 +45,19 @@ interface UserRow {
 /** Sessions that ended before this moment (the first start with this feature) never get reminders or strikes. */
 export function initReminders(ctx: Ctx) {
   ctx.db.prepare("INSERT OR IGNORE INTO app_meta(key, value) VALUES ('reminders_since', ?)").run(String(ctx.now()));
+  releaseOldBans(ctx);
+}
+
+/**
+ * Strikes and bans belong to the event year (config year): a new year is a fresh start. A ban is lifted automatically
+ * when the user has no uncleared strike left in the CURRENT year (old rows stay in the table, nothing is deleted).
+ */
+export function releaseOldBans(ctx: Ctx) {
+  ctx.db
+    .prepare(
+      "UPDATE users SET banned = 0 WHERE banned = 1 AND role <> 'admin' AND NOT EXISTS (SELECT 1 FROM operating_sessions o WHERE o.user_id = users.id AND o.event_year = ? AND o.status = 'struck' AND o.cleared = 0)",
+    )
+    .run(ctx.cfg.year);
 }
 const since = (ctx: Ctx) => Number((ctx.db.prepare("SELECT value FROM app_meta WHERE key = 'reminders_since'").get() as { value: string }).value);
 
@@ -164,7 +177,7 @@ export function settleLogs(ctx: Ctx, userId: number) {
 }
 
 const resolved = (ctx: Ctx, userId: number) =>
-  ctx.db.prepare('SELECT * FROM operating_sessions WHERE user_id = ? ORDER BY end_ms, id').all(userId) as SessionRow[];
+  ctx.db.prepare('SELECT * FROM operating_sessions WHERE user_id = ? AND event_year = ? ORDER BY end_ms, id').all(userId, ctx.cfg.year) as SessionRow[];
 
 /** Current missed deadlines in a row (as shown to the user and the admin). */
 export function strikeCount(ctx: Ctx, userId: number): number {
@@ -197,27 +210,29 @@ function ban(ctx: Ctx, u: UserRow) {
     db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(u.id);
     // blocks that have not started yet are freed for others
     const future = db
-      .prepare('SELECT id, station_callsign FROM bookings WHERE user_id = ? AND slot_start_utc >= ?')
-      .all(u.id, nowIso) as { id: number; station_callsign: string }[];
+      .prepare('SELECT id, station_callsign, slot_start_utc AS slot FROM bookings WHERE user_id = ? AND event_year = ? AND slot_start_utc >= ?')
+      .all(u.id, ctx.cfg.year, nowIso) as { id: number; station_callsign: string; slot: string }[];
     const del = db.prepare('DELETE FROM bookings WHERE id = ?');
     for (const r of future) del.run(r.id);
     return future;
   })();
+  const cancelledBlocks = new Set(rows.map((r) => `${r.station_callsign}|${r.slot}`)).size;
   if (rows.length) ctx.hub.broadcast({ type: 'booking.deleted', ids: rows.map((r) => r.id), stations: [...new Set(rows.map((r) => r.station_callsign))] });
-  if (u.email) ctx.mailer.enqueue(banEmail(u.email, { callsign: u.callsign, firstName: u.first_name }, url(ctx, '/send-log'), asLang(u.lang), ctx.publicUrl));
+  if (u.email) ctx.mailer.enqueue(banEmail(u.email, { callsign: u.callsign, firstName: u.first_name }, url(ctx, '/send-log'), asLang(u.lang), ctx.publicUrl, cancelledBlocks));
   if (ctx.adminEmail) {
     const admin = db.prepare("SELECT lang FROM users WHERE callsign = 'admin'").get() as { lang: string } | undefined;
-    ctx.mailer.enqueue(banAdminEmail(ctx.adminEmail, u.callsign, rows.length, url(ctx, '/admin'), asLang(admin?.lang), ctx.publicUrl));
+    ctx.mailer.enqueue(banAdminEmail(ctx.adminEmail, u.callsign, cancelledBlocks, url(ctx, '/admin'), asLang(admin?.lang), ctx.publicUrl));
   }
 }
 
 /** Bands and modes booked inside a session (config order), for the log mails. Empty when the bookings are gone. */
-export function sessionTags(ctx: Ctx, userId: number, station: string, startMs: number, endMs: number): { bands: string[]; modes: string[] } {
+export function sessionTags(ctx: Ctx, userId: number, station: string, startMs: number, endMs: number): { bands: string[]; modes: string[]; pairs: { band: string; mode: string }[] } {
   const rows = ctx.db
     .prepare('SELECT DISTINCT band, mode FROM bookings WHERE event_year = ? AND user_id = ? AND station_callsign = ? AND slot_start_utc >= ? AND slot_start_utc < ?')
     .all(ctx.cfg.year, userId, station, new Date(startMs).toISOString().replace('.000Z', 'Z'), new Date(endMs).toISOString().replace('.000Z', 'Z')) as { band: string; mode: string }[];
   const order = (list: string[], all: string[]) => [...new Set(list)].sort((a, b) => (all.indexOf(a) + 1 || 999) - (all.indexOf(b) + 1 || 999));
-  return { bands: order(rows.map((r) => r.band), ctx.cfg.bands), modes: order(rows.map((r) => r.mode), ctx.cfg.modes) };
+  const pairs = rows.sort((a, b) => (ctx.cfg.bands.indexOf(a.band) - ctx.cfg.bands.indexOf(b.band)) || (ctx.cfg.modes.indexOf(a.mode) - ctx.cfg.modes.indexOf(b.mode)));
+  return { bands: order(rows.map((r) => r.band), ctx.cfg.bands), modes: order(rows.map((r) => r.mode), ctx.cfg.modes), pairs };
 }
 
 export const START_NOTICE_MS = HOUR;
@@ -238,7 +253,7 @@ async function sendStartReminders(ctx: Ctx) {
       )
       .all(cfg.year) as { user_id: number; station: string; slot: string; band: string; mode: string; created_at: string; by_admin: number }[];
   const sessions = () => {
-    const out: { userId: number; station: string; start: number; end: number; bands: Set<string>; modes: Set<string>; bookedAt: number; byAdmin: boolean }[] = [];
+    const out: { userId: number; station: string; start: number; end: number; bands: Set<string>; modes: Set<string>; pairs: { band: string; mode: string }[]; bookedAt: number; byAdmin: boolean }[] = [];
     for (const b of blocks()) {
       const start = Date.parse(b.slot);
       const last = out[out.length - 1];
@@ -247,12 +262,14 @@ async function sendStartReminders(ctx: Ctx) {
         // another mode of the slot just seen: a slot is counted once
         last.bands.add(b.band);
         last.modes.add(b.mode);
+        if (!last.pairs.some((x) => x.band === b.band && x.mode === b.mode)) last.pairs.push({ band: b.band, mode: b.mode });
       } else if (same && last.end === start) {
         last.end = start + SLOT_MS;
         last.bands.add(b.band);
         last.modes.add(b.mode);
+        if (!last.pairs.some((x) => x.band === b.band && x.mode === b.mode)) last.pairs.push({ band: b.band, mode: b.mode });
       } else
-        out.push({ userId: b.user_id, station: b.station, start, end: start + SLOT_MS, bands: new Set([b.band]), modes: new Set([b.mode]), bookedAt: Date.parse(b.created_at), byAdmin: b.by_admin === 1 });
+        out.push({ userId: b.user_id, station: b.station, start, end: start + SLOT_MS, bands: new Set([b.band]), modes: new Set([b.mode]), pairs: [{ band: b.band, mode: b.mode }], bookedAt: Date.parse(b.created_at), byAdmin: b.by_admin === 1 });
     }
     return out;
   };
@@ -275,7 +292,7 @@ async function sendStartReminders(ctx: Ctx) {
     if (!u || !u.email || (!u.email_verified && !u.legacy)) continue;
     const mail = startReminderEmail(
       u.email,
-      { operator: u.callsign, firstName: u.first_name, station: s.station, startMs: s.start, endMs: s.end, bands: [...s.bands], modes: [...s.modes], mhz: ctx.cfg.bandMhz },
+      { operator: u.callsign, firstName: u.first_name, station: s.station, startMs: s.start, endMs: s.end, bands: [...s.bands], modes: [...s.modes], pairs: s.pairs, mhz: ctx.cfg.bandMhz },
       url(ctx, '/my-slots'),
       asLang(u.lang),
       ctx.publicUrl,
@@ -293,6 +310,7 @@ export async function runReminders(ctx: Ctx): Promise<void> {
   running.add(ctx);
   try {
     const { db } = ctx;
+    releaseOldBans(ctx);
     await sendStartReminders(ctx);
     syncSessions(ctx);
     const userById = db.prepare('SELECT * FROM users WHERE id = ?');
@@ -335,8 +353,8 @@ export async function runReminders(ctx: Ctx): Promise<void> {
       }
     }
     const candidates = db
-      .prepare("SELECT * FROM users WHERE banned = 0 AND role <> 'admin' AND id IN (SELECT user_id FROM operating_sessions WHERE status = 'struck' AND cleared = 0)")
-      .all() as UserRow[];
+      .prepare("SELECT * FROM users WHERE banned = 0 AND role <> 'admin' AND id IN (SELECT user_id FROM operating_sessions WHERE status = 'struck' AND cleared = 0 AND event_year = ?)")
+      .all(ctx.cfg.year) as UserRow[];
     for (const u of candidates) if (deservesBan(ctx, u.id)) ban(ctx, u);
   } finally {
     running.delete(ctx);

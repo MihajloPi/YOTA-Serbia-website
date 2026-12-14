@@ -40,6 +40,7 @@ function Shell() {
   return (
     <>
       <a className="skip" href="#main">{t('a11y.skip')}</a>
+      <CookieNotice onMore={() => setCookies(true)} />
       <Header />
       <main id="main" tabIndex={-1}>
         {user && !user.emailVerified && (
@@ -73,7 +74,6 @@ function Shell() {
           <button type="button" className="linkbtn footer-link" onClick={() => setCookies(true)}>{t('cookie.footer')}</button>
         </div>
       </footer>
-      <CookieNotice onMore={() => setCookies(true)} />
       {cookies && <CookieDetails onClose={() => setCookies(false)} />}
     </>
   );

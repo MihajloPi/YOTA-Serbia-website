@@ -22,7 +22,7 @@ export default defineConfig({
     env: {
       PORT: '3200', DB_PATH: './data/e2e.sqlite', SESSION_SECRET: 'e2e-secret',
       SMTP_HOST: '', MAIL_DEV: 'true', NO_DOTENV: '1',
-      RATE_LIMIT_RELAX: '1000', NODE_ENV: 'development', PUBLIC_URL: 'http://localhost:3200',
+      WEB_ROOT: process.env.E2E_WEB_ROOT ?? '', RATE_LIMIT_RELAX: '1000', NODE_ENV: 'development', PUBLIC_URL: 'http://localhost:3200',
     },
   },
 });

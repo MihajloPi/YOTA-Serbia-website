@@ -43,3 +43,16 @@ describe('time helpers', () => {
     setLocale('en-GB');
   });
 });
+import { fromWall, toWall } from './time';
+describe('typed date-time fields', () => {
+  it('round-trips wall clock text in UTC and Europe/Belgrade', () => {
+    const ms = Date.parse('2026-12-10T14:30:00Z');
+    expect(toWall(ms, 'UTC')).toBe('2026-12-10T14:30');
+    expect(toWall(ms, 'Europe/Belgrade')).toBe('2026-12-10T15:30');
+    expect(fromWall('2026-12-10T15:30', 'Europe/Belgrade')).toBe(ms);
+    expect(fromWall('2026-12-10T14:30', 'UTC')).toBe(ms);
+    expect(fromWall('2026-12-10T05:45', 'Asia/Kathmandu')).toBe(Date.parse('2026-12-10T00:00:00Z'));
+    expect(fromWall('', 'UTC')).toBeNull();
+    expect(fromWall('2026-12-10', 'UTC')).toBeNull();
+  });
+});

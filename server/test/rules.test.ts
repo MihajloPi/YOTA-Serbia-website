@@ -113,7 +113,7 @@ describe('several modes per booking', () => {
     const r = findConflict([ex({ id: 1, mode: 'SSB' }), ex({ id: 2, mode: 'CW' }), ex({ id: 3, mode: 'FT8' })], { ...base, modes: ['CW', 'SSB', 'RTTY'] });
     expect(r?.code).toBe('conflict_slot');
     expect(r?.conflicts?.[0].modes.sort()).toEqual(['CW', 'SSB']);
-    expect(r?.message).toMatch(/on 20m (CW\+SSB|SSB\+CW) is already booked by YU1AAA/);
+    expect(r?.message).toMatch(/is already booked by YU1AAA \(bands: 20m; modes: (?:CW, SSB|SSB, CW)\)/);
   });
   it('merges by user + station + SET of bands + SET of modes (hours counted once)', () => {
     const rows = [

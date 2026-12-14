@@ -12,7 +12,7 @@ import { useSignIn } from '../lib/signin';
 export function VerifyEmailPage() {
   const { user } = useApp();
   const signIn = useSignIn();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const errText = useErrorText();
   const nav = useNavigate();
   const [email, setEmail] = useState(user?.email ?? '');
@@ -25,7 +25,7 @@ export function VerifyEmailPage() {
   async function send(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setErr(null);
-    try { const r = await api.setEmail(email); setSentTo(r.email); }
+    try { const r = await api.setEmail(email, lang); setSentTo(r.email); }
     catch (ex) { setErr(errText(ex)); }
     setBusy(false);
   }

@@ -10,6 +10,8 @@ There is exactly one administrator: the reserved account `admin`. It is separate
 
 Every later login of the `admin` account also emails a security code to `ADMIN_EMAIL` (valid 10 minutes). Without `ADMIN_EMAIL` the admin cannot log in. The first setup mail is titled "ADMIN account setup code"; once the account exists, trying to register `admin` again is refused like any taken callsign and sends nothing.
 
+**Register the admin account right after the first deploy.** Until it is verified, the pending admin registration is open: anyone who reaches the site can register `admin` again and thereby replace the pending one (the code still goes only to `ADMIN_EMAIL`, so they cannot finish it, but they can invalidate yours). The mail cap of 5 per hour per address also covers the admin setup mails, so repeated attempts can lock you out for up to an hour, and the per-callsign login lockout applies to `admin` as to everyone (several wrong passwords pause logins for that name).
+
 If you receive a code you did not request, do not enter it; register again yourself. Once verified, `admin` cannot be registered again. "Forgot password" for `admin` also mails `ADMIN_EMAIL`.
 
 ## Bookings

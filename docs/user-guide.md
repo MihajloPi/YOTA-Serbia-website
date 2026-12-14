@@ -16,13 +16,13 @@ Your name is visible only to you and the administrator. The public calendar show
 ## Book a time
 
 - Open the calendar and pick the callsign tab (YT or YU).
-- Tap the first and then the last 30-minute slot, or drag with the mouse. On a touch screen you can also press, hold and drag.
+- Tap the first and then the last 30-minute slot, or drag with the mouse (keyboard: arrow keys move, Enter selects). On a touch screen you can also press, hold and drag. On a crowded day, where blocks of others cover the slots, use **Book a time** above the calendar and type the start and end, or open a block and press **Book this time**; the dialog also has typed start and end fields.
 - Choose **one or more bands and one or more modes** (every band x mode combination is booked; there is no limit, you may pick every band and every mode). Options another operator already holds at that time are grey and marked "taken" (they update live). You can use several bands and modes on the same callsign at once, but not both YOTA callsigns at the same time. Then confirm. You get a confirmation email.
-- A block with several modes is drawn as equal stripes, one per mode, and its label lists the band and every mode.
+- A block is drawn as equal stripes, one per band/mode combination, up to 8. With more combinations it gets a hatched multi-colour fill and the text "14 bands · 8 modes"; open it for the full list. Overlapping bookings of one operator are shown for exactly the combinations that were booked, never as a cross product.
 
 **Rules**
 
-- Bookings run from 1 December 00:00 UTC to 31 December 23:59 UTC, in 30-minute blocks.
+- Bookings run from 1 December 00:00 UTC to 31 December 23:59 UTC (the last block ends at 1 January 00:00 UTC), in 30-minute blocks.
 - A booking is refused only if the same callsign, band **and** mode are already taken at that time; the message names the modes that clash and nothing is booked.
 - You may hold several modes on the same callsign and band at once, but you cannot book a different band or callsign at the same time yourself.
 - Starting within 12 hours: you may book it, but you cannot cancel those blocks yourself. After each session, send your log within 48 hours.
@@ -35,7 +35,7 @@ Radio amateurs use UTC. In December, Serbia is UTC+1: 18:00 UTC is 19:00 in Serb
 
 Every login first asks for the password and then for a 6-digit code sent to your email (valid 10 minutes). After you enter the code once, the site remembers that browser for 90 days and does not ask again there; a new browser or device always gets the code. The administrator account is always asked. Changing or resetting your password, or a ban, forgets all remembered browsers. **My slots > Sign out of all devices** does the same on request. On a shared or public computer use a private window.
 
-The site sets only strictly necessary cookies, no tracking and no advertising: `yota_sid` (login session, 30 days), `yota_lc` (code step, 10 minutes), `yota_td` (remembered browser, 90 days) and `yota_prefs` (your settings: language, theme, time display and last choices; 365 days, written only when you change a setting). A one-time notice explains this; the footer link **Cookies** reopens it.
+The site sets only strictly necessary cookies, no tracking and no advertising: `yota_sid` (login session, 30 days), `yota_lc` (code step, kept up to 30 minutes; the code itself is valid 10 minutes), `yota_td` (remembered browser, 90 days) and `yota_prefs` (your settings: language, theme, time display and last choices; 365 days, written only when you change a setting). A one-time notice explains this; the footer link **Cookies** reopens it.
 
 ## Cancel or shorten
 
@@ -48,7 +48,7 @@ You can cancel a block only up to **12 hours before it starts**. A booking made 
 - **1 hour before** your session you get an email so you can set up your station.
 - After a session, upload your log on **Send log** (ADIF `.adi`/`.adif` or Cabrillo `.log`/`.cbr`, up to 5 MB).
 - The log is due **48 hours** after the session ends. Reminders are sent after 24, 36 and 47 hours.
-- **Three missed logs in a row** pause booking: your future bookings are cancelled. You can still log in and send logs. Only the administrator can lift the pause.
+- **Three missed logs in a row** pause booking: (counted per event year: a new year starts with a clean slate) your future bookings are cancelled. You can still log in and send logs. Only the administrator can lift the pause.
 
 A "session" is your back-to-back blocks on one callsign.
 
