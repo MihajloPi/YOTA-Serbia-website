@@ -71,8 +71,8 @@ describe('reserved admin account', () => {
     await post('/api/auth/register', { firstName: 'Petar', lastName: 'Petrović', callsign: 'admin', password: 'attacker-password-77' });
     const code = mail(OWNER, 'verify').at(-1)!.secret;
     expect((await post('/api/auth/verify', { callsign: 'admin', code, pendingToken: owner.json().pendingToken })).statusCode).toBe(400);
-    expect(ctx.db.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 1 });
-    expect(ctx.db.prepare('SELECT email_verified v FROM users').get()).toEqual({ v: 0 });
+    expect(ctx.db.$client.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 1 });
+    expect(ctx.db.$client.prepare('SELECT email_verified v FROM users').get()).toEqual({ v: 0 });
   });
   it('is refused without ADMIN_EMAIL; ordinary users are never admin', async () => {
     const other = await make({ adminEmail: null });
@@ -96,7 +96,7 @@ describe('reserved admin account', () => {
     old.prepare("INSERT INTO users(callsign, password_hash, role, created_at) VALUES ('YU1OLD','x','admin','2026-11-01')").run();
     old.close();
     const r = await make({ dbPath: path });
-    expect(r.db.prepare('SELECT role FROM users').get()).toEqual({ role: 'user' });
+    expect(r.db.$client.prepare('SELECT role FROM users').get()).toEqual({ role: 'user' });
     await r.app.close();
   });
 });
@@ -242,7 +242,7 @@ describe('hardening', () => {
   });
   it('concurrent registrations leave one pending row per callsign', async () => {
     await Promise.all([1, 2, 3, 4].map((i) => post('/api/auth/register', { firstName: 'Petar', lastName: 'Petrović', callsign: 'YU1RAC', email: `r${i}@example.org`, password: PW })));
-    expect(ctx.db.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 1 });
+    expect(ctx.db.$client.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 1 });
   });
   it('accepts Hungarian as a language and mails in it', async () => {
     const a = await signup('YU1HUN', { lang: 'hu' });

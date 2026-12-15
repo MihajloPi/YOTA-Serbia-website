@@ -341,12 +341,12 @@ describe('operator names', () => {
     }
     const ok = await post('/api/auth/register', { ...base, firstName: "  Đurđa-Čeda ", lastName: "O'Šőző Nagy űž" });
     expect(ok.statusCode, ok.body).toBeLessThan(300);
-    expect(db.prepare("SELECT first_name f, last_name l FROM users WHERE callsign='YU1BBB'").get()).toEqual({ f: 'Đurđa-Čeda', l: "O'Šőző Nagy űž" });
+    expect(db.$client.prepare("SELECT first_name f, last_name l FROM users WHERE callsign='YU1BBB'").get()).toEqual({ f: 'Đurđa-Čeda', l: "O'Šőző Nagy űž" });
     expect(mails('verify').at(-1)!.text).toContain('Hi Đurđa-Čeda (YU1BBB),');
   });
   it('an account without a name must add it before booking', async () => {
     const u = await signup('YU1AAA');
-    db.prepare("UPDATE users SET first_name='', last_name='' WHERE id=?").run(u.id);
+    db.$client.prepare("UPDATE users SET first_name='', last_name='' WHERE id=?").run(u.id);
     expect((await book(u.cookie, 10)).json().error).toBe('name_required');
     expect((await post('/api/me/name', { firstName: 'Ana', lastName: '' }, u.cookie)).json().error).toBe('name_required');
     expect((await post('/api/me/name', { firstName: 'Ana', lastName: 'Ilić' }, u.cookie)).statusCode).toBe(200);
@@ -382,7 +382,7 @@ describe('operator names', () => {
 describe('cancellation lock', () => {
   const cancel = (cookie: string, ids: number[]) => post('/api/bookings/cancel', { ids }, cookie);
   const ids = (r: { json: () => { bookings: { id: number }[] } }) => r.json().bookings.map((b) => b.id);
-  const left = () => (db.prepare('SELECT COUNT(*) AS n FROM bookings').get() as { n: number }).n;
+  const left = () => (db.$client.prepare('SELECT COUNT(*) AS n FROM bookings').get() as { n: number }).n;
 
   it('allows exactly 12 h before a block and refuses a moment later, on both cancel paths', async () => {
     const u = await signup('YU1AAA');

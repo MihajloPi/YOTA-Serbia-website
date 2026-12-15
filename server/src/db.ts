@@ -1,8 +1,14 @@
 import Database from 'better-sqlite3';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import type { BaseSQLiteDatabase } from 'drizzle-orm/sqlite-core';
+import * as schema from './schema';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export type DB = Database.Database;
+/** The Drizzle handle over ONE better-sqlite3 connection (synchronous). The raw driver is `db.$client`. */
+export type DB = BetterSQLite3Database<typeof schema> & { $client: Database.Database };
+/** What query helpers accept: the DB itself or the `tx` inside `db.transaction((tx) => ...)`. */
+export type Q = BaseSQLiteDatabase<'sync', Database.RunResult, typeof schema>;
 
 export const MIGRATIONS: string[] = [
   `
@@ -166,17 +172,16 @@ export const MIGRATIONS: string[] = [
 
 export function openDb(path: string): DB {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path);
-  if (path !== ':memory:') db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  const current = db.pragma('user_version', { simple: true }) as number;
+  const raw = new Database(path);
+  if (path !== ':memory:') raw.pragma('journal_mode = WAL');
+  raw.pragma('foreign_keys = ON');
+  // Schema changes are ONLY these hand-written migrations (see schema.ts: it merely describes the result).
+  const current = raw.pragma('user_version', { simple: true }) as number;
   for (let i = current; i < MIGRATIONS.length; i++) {
-    db.transaction(() => {
-      db.exec(MIGRATIONS[i]);
-      db.pragma(`user_version = ${i + 1}`);
+    raw.transaction(() => {
+      raw.exec(MIGRATIONS[i]);
+      raw.pragma(`user_version = ${i + 1}`);
     })();
   }
-  return db;
+  return drizzle(raw, { schema });
 }
-
-

@@ -69,7 +69,7 @@ const book = (cookie: string, startH: number, modes: string[] | string, o: { sta
     station: o.station ?? 'YT26YOTA', band: o.band ?? '20m', ...(Array.isArray(modes) ? { modes } : { mode: modes }),
     start: iso(START + startH * H), end: iso(START + (startH + (o.hours ?? 1)) * H),
   }, cookie);
-const rowCount = () => (db.prepare('SELECT COUNT(*) AS n FROM bookings').get() as { n: number }).n;
+const rowCount = () => (db.$client.prepare('SELECT COUNT(*) AS n FROM bookings').get() as { n: number }).n;
 const tickAt = async (ms: number) => {
   clock = ms;
   await runReminders(ctx);
@@ -170,7 +170,7 @@ describe('email wording', () => {
 });
 
 describe('email language follows the page that triggered the mail', () => {
-  const lang = (id: number) => (db.prepare('SELECT lang FROM users WHERE id = ?').get(id) as { lang: string }).lang;
+  const lang = (id: number) => (db.$client.prepare('SELECT lang FROM users WHERE id = ?').get(id) as { lang: string }).lang;
   it('booking, forgot password and resend use the request lang, else the account language; login never rewrites the account', async () => {
     const u = await signup('YU1AAA', 'hu');
     const body = { station: 'YT26YOTA', bands: ['20m'], modes: ['CW'], start: iso(START + 40 * H), end: iso(START + 41 * H) };
@@ -222,19 +222,19 @@ describe('login code states', () => {
 describe('strikes and bans belong to the event year', () => {
   it('a new year starts with a clean slate, old rows are kept', async () => {
     const u = await signup('YU1AAA');
-    const ins = db.prepare("INSERT INTO operating_sessions(user_id, event_year, station_callsign, start_ms, end_ms, deadline_ms, stage, status, cleared) VALUES (?,?,?,?,?,?,3,'struck',0)");
+    const ins = db.$client.prepare("INSERT INTO operating_sessions(user_id, event_year, station_callsign, start_ms, end_ms, deadline_ms, stage, status, cleared) VALUES (?,?,?,?,?,?,3,'struck',0)");
     for (let i = 0; i < 3; i++) ins.run(u.id, 2026, 'YT26YOTA', START + i * 10 * H, START + i * 10 * H + H, START + i * 10 * H + 49 * H);
-    db.prepare('UPDATE users SET banned = 1 WHERE id = ?').run(u.id);
+    db.$client.prepare('UPDATE users SET banned = 1 WHERE id = ?').run(u.id);
     expect(strikeCount(ctx, u.id)).toBe(3);
-    const dbPath = (db.name as string);
+    const dbPath = (db.$client.name as string);
     await app.close();
     const cfg2027 = validateConfig({ ...config, year: 2027, startUtc: '2027-12-01T00:00:00Z', endUtc: '2027-12-31T23:59:59Z' });
     ({ app, ctx, db } = await buildApp({ config: cfg2027, dbPath, now: () => clock, adminEmail: OWNER, publicUrl: SITE, webRoot: null, secret: 's', limits: BIG, galleryDir: join(dir, 'g'), logDir: join(dir, 'l') }));
     expect(strikeCount(ctx, u.id)).toBe(0);
-    expect((db.prepare('SELECT banned FROM users WHERE id = ?').get(u.id) as { banned: number }).banned).toBe(0);
-    expect((db.prepare('SELECT COUNT(*) AS n FROM operating_sessions').get() as { n: number }).n).toBe(3); // old data kept
+    expect((db.$client.prepare('SELECT banned FROM users WHERE id = ?').get(u.id) as { banned: number }).banned).toBe(0);
+    expect((db.$client.prepare('SELECT COUNT(*) AS n FROM operating_sessions').get() as { n: number }).n).toBe(3); // old data kept
     await runReminders(ctx);
-    expect((db.prepare('SELECT banned FROM users WHERE id = ?').get(u.id) as { banned: number }).banned).toBe(0);
+    expect((db.$client.prepare('SELECT banned FROM users WHERE id = ?').get(u.id) as { banned: number }).banned).toBe(0);
   });
 });
 

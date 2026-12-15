@@ -173,7 +173,7 @@ describe('migration v5 -> latest on a copy of real-looking data', () => {
     // the reminder scheduler leaves the settled sessions alone: no new strikes, no ban emails, no reminders
     await runReminders(ctx);
     expect(ctx.mailer.outbox.filter((m) => ['reminder', 'strike', 'ban', 'ban-admin'].includes(m.kind ?? ''))).toHaveLength(0);
-    expect(ctx.db.prepare('SELECT status, cleared, stage FROM operating_sessions ORDER BY id').all()).toEqual([
+    expect(ctx.db.$client.prepare('SELECT status, cleared, stage FROM operating_sessions ORDER BY id').all()).toEqual([
       { status: 'satisfied', cleared: 0, stage: 1 }, { status: 'struck', cleared: 0, stage: 3 }, { status: 'struck', cleared: 0, stage: 3 }, { status: 'struck', cleared: 0, stage: 3 },
     ]);
     // new rule on old data: another MODE in a slot AAA already holds on the same station and band is accepted ...

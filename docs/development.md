@@ -42,3 +42,12 @@ A replacement theme needs:
 Decorative components (`Snow`, `ThemeBackdrop`, `HeroScene` and others) are optional; the app tolerates missing ones through `web/src/lib/themeSlots.tsx`.
 
 Artwork is original, with no manufacturer logos. Record any added third-party asset and its license in `web/src/theme/CREDITS.md`.
+
+## Database layer (Drizzle ORM)
+
+Queries use Drizzle ORM on top of the synchronous better-sqlite3 driver (one connection; transactions are `db.transaction((tx) => ...)`, still synchronous and atomic). `server/src/schema.ts` only **describes** the existing tables for typing. It never creates or changes anything, and drizzle-kit is not used.
+
+- Migrations stay hand-written: the `MIGRATIONS` array in `server/src/db.ts`, applied in order and recorded with `PRAGMA user_version`. They must be non-destructive.
+- To add a table or column: (1) append a new SQL string to `MIGRATIONS`, (2) add the same table or column to `schema.ts`, (3) run `npm test`. `server/test/schema.test.ts` compares the schema with a migrated database (columns, types, NOT NULL, defaults, keys, indexes, foreign keys; fresh and upgraded from v1, v5 and v7) and fails on any drift.
+- Never build SQL from variables. Use the query builder, or the `sql` tag with `${value}` (a bound parameter). `server/test/sqlLint.test.ts` fails on string-built SQL and on `sql.raw`. The only raw statements are the migrations and one fixed prepared INSERT in `routes/bookings.ts` (the 10752-row booking loop).
+- `server/test/sqli.test.ts` sends injection payloads into every input and checks that nothing breaks or leaks.

@@ -1,4 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import { and, eq, gte, inArray, lt, lte, or, type SQL } from 'drizzle-orm';
+import type { Q } from '../db';
+import { bookings, users } from '../schema';
 import { type Ctx, requireUser, requireVerified } from '../ctx';
 import { bookingEmail } from '../emails';
 import { LANGS, type Lang } from '../format';
@@ -15,19 +18,20 @@ import {
   validateChoice,
 } from '../bookingRules';
 
-export interface Row {
-  id: number;
-  station_callsign: string;
-  user_id: number;
-  callsign: string;
-  band: string;
-  mode: string;
-  slot_start_utc: string;
-  note: string;
-}
-
-export const SELECT = `SELECT b.id, b.station_callsign, b.user_id, u.callsign, b.band, b.mode, b.slot_start_utc, b.note
-                FROM bookings b JOIN users u ON u.id = b.user_id`;
+/** A booking row joined with the operator's callsign. */
+export const ROW_FIELDS = {
+  id: bookings.id,
+  station_callsign: bookings.station_callsign,
+  user_id: bookings.user_id,
+  callsign: users.callsign,
+  band: bookings.band,
+  mode: bookings.mode,
+  slot_start_utc: bookings.slot_start_utc,
+  note: bookings.note,
+};
+export type Row = { id: number; station_callsign: string; user_id: number; callsign: string; band: string; mode: string; slot_start_utc: string; note: string };
+/** `SELECT b.id, ... u.callsign FROM bookings b JOIN users u`: add `.where(...)` / `.orderBy(...)` and `.all()`. */
+export const selectRows = (q: Q) => q.select(ROW_FIELDS).from(bookings).innerJoin(users, eq(users.id, bookings.user_id));
 
 export function toExisting(r: Row): ExistingBooking {
   return {
@@ -89,42 +93,53 @@ export function chunked<T>(ids: number[], run: (part: number[]) => T[]): T[] {
   for (let i = 0; i < ids.length; i += 500) out.push(...run(ids.slice(i, i + 500)));
   return out;
 }
+/** Delete rows by id in chunks (same variable limit). */
+export const deleteBookingIds = (q: Q, ids: number[]) => {
+  for (let i = 0; i < ids.length; i += 500) q.delete(bookings).where(inArray(bookings.id, ids.slice(i, i + 500))).run();
+};
 
 export function writeBooking(ctx: Ctx, n: NewBooking, replaceIds: number[] = []): { created: PublicBooking[] } | { conflict: RuleError } {
   const { db, cfg } = ctx;
   const createdAt = new Date(ctx.now()).toISOString();
   const first = n.slots[0];
   const last = n.slots[n.slots.length - 1];
-  const run = db.transaction(() => {
-    const del = db.prepare('DELETE FROM bookings WHERE id = ?');
-    for (const id of replaceIds) del.run(id);
+  const run = () => db.transaction((tx) => {
+    deleteBookingIds(tx, replaceIds);
     // existing rows in range that could matter: same station OR same user
-    const rows = db
-      .prepare(
-        `${SELECT} WHERE b.event_year = ? AND b.slot_start_utc >= ? AND b.slot_start_utc <= ?
-         AND (b.station_callsign = ? OR b.user_id = ?)`,
+    const rows = selectRows(tx)
+      .where(
+        and(
+          eq(bookings.event_year, cfg.year),
+          gte(bookings.slot_start_utc, toIso(first)),
+          lte(bookings.slot_start_utc, toIso(last)),
+          or(eq(bookings.station_callsign, n.station), eq(bookings.user_id, n.userId)),
+        ),
       )
-      .all(cfg.year, toIso(first), toIso(last), n.station, n.userId) as Row[];
+      .all();
     const conflict = findConflict(rows.map(toExisting), { station: n.station, bands: n.bands, modes: n.modes, userId: n.userId, slots: n.slots, modeOrder: ctx.cfg.modes, bandOrder: ctx.cfg.bands });
     if (conflict) throw new Conflict(conflict); // rolls the deletes back too
-    const insert = db.prepare(
+    // One row per slot + band + mode. A 48 h booking of every band and mode is 10752 rows. Building a Drizzle query per
+    // row (or per chunk) measured 4-7x slower than the original prepared statement, so this one hot loop uses ONE
+    // fixed prepared statement (bound parameters only) on the same connection, i.e. inside the same transaction that
+    // Drizzle opened with BEGIN. Column names come from the schema file; nothing user-controlled is in the SQL text.
+    const insert = db.$client.prepare(
       'INSERT INTO bookings(event_year, station_callsign, user_id, band, mode, slot_start_utc, created_at, note, by_admin) VALUES (?,?,?,?,?,?,?,?,?)',
     );
     return n.slots.flatMap((s) =>
       n.bands.flatMap((band) =>
-        n.modes.map((mode) =>
-          publicBooking({
-            id: Number(insert.run(cfg.year, n.station, n.userId, band, mode, toIso(s), createdAt, n.note, n.byAdmin ? 1 : 0).lastInsertRowid),
-            station: n.station,
-            userId: n.userId,
-            userCallsign: n.userCallsign,
-            band,
-            mode,
-            slotStartMs: s,
-            note: n.note,
-          }),
-        ),
+        n.modes.map((mode) => ({ s, band, mode })),
       ),
+    ).map((w) =>
+      publicBooking({
+        id: Number(insert.run(cfg.year, n.station, n.userId, w.band, w.mode, toIso(w.s), createdAt, n.note, n.byAdmin ? 1 : 0).lastInsertRowid),
+        station: n.station,
+        userId: n.userId,
+        userCallsign: n.userCallsign,
+        band: w.band,
+        mode: w.mode,
+        slotStartMs: w.s,
+        note: n.note,
+      }),
     );
   });
   try {
@@ -153,38 +168,31 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
 
   app.get('/api/bookings', async (req, reply) => {
     const q = req.query as Record<string, string | undefined>;
-    const params: unknown[] = [cfg.year];
-    let sql = `${SELECT} WHERE b.event_year = ?`;
+    const where: SQL[] = [eq(bookings.event_year, cfg.year)];
     if (q.station !== undefined && (typeof q.station !== 'string' || q.station.length > 20))
       return reply.code(400).send({ error: 'invalid_station', message: 'station must be a single callsign.' });
     if (q.station) {
       if (!cfg.callsigns.includes(q.station.toUpperCase())) return reply.code(400).send({ error: 'invalid_station', message: 'Unknown station callsign.' });
-      sql += ' AND b.station_callsign = ?';
-      params.push(q.station.toUpperCase());
+      where.push(eq(bookings.station_callsign, q.station.toUpperCase()));
     }
     if (q.from) {
       const f = parseUtc(q.from);
       if (f === null) return reply.code(400).send({ error: 'invalid_time', message: 'from must be ISO UTC.' });
-      sql += ' AND b.slot_start_utc >= ?';
-      params.push(toIso(f));
+      where.push(gte(bookings.slot_start_utc, toIso(f)));
     }
     if (q.to) {
       const t = parseUtc(q.to);
       if (t === null) return reply.code(400).send({ error: 'invalid_time', message: 'to must be ISO UTC.' });
-      sql += ' AND b.slot_start_utc < ?';
-      params.push(toIso(t));
+      where.push(lt(bookings.slot_start_utc, toIso(t)));
     }
-    sql += ' ORDER BY b.slot_start_utc, b.station_callsign';
-    const rows = db.prepare(sql).all(...params) as Row[];
+    const rows = selectRows(db).where(and(...where)).orderBy(bookings.slot_start_utc, bookings.station_callsign).all();
     return { bookings: rows.map((r) => publicBooking(toExisting(r))) };
   });
 
   app.get('/api/my/bookings', async (req, reply) => {
     const u = requireUser(ctx, req, reply);
     if (!u) return reply;
-    const rows = db
-      .prepare(`${SELECT} WHERE b.event_year = ? AND b.user_id = ? ORDER BY b.slot_start_utc`)
-      .all(cfg.year, u.id) as Row[];
+    const rows = selectRows(db).where(and(eq(bookings.event_year, cfg.year), eq(bookings.user_id, u.id))).orderBy(bookings.slot_start_utc).all();
     return { bookings: rows.map((r) => publicBooking(toExisting(r))) };
   });
 
@@ -231,7 +239,7 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
 
   // Cancel one or many blocks atomically: POST /api/bookings/cancel {ids:[...]}
   function cancel(ids: number[], u: { id: number; role: string }) {
-    const rows = chunked(ids, (part) => db.prepare(`${SELECT} WHERE b.id IN (${part.map(() => '?').join(',')})`).all(...part) as Row[]);
+    const rows = chunked(ids, (part) => selectRows(db).where(inArray(bookings.id, part)).all());
     // one answer for "does not exist" and "not yours", whatever the order, so ids cannot be probed
     const missing = { status: 404, error: 'not_found', message: 'Booking not found.' };
     if (rows.length !== new Set(ids).size) return missing;
@@ -250,14 +258,21 @@ export function bookingRoutes(app: FastifyInstance, ctx: Ctx) {
     }
     // a slot is cancelled as a whole: every mode row of the same operator + station + slot goes with it, so the API
     // can never leave a slot half booked
-    const sameSlot = db.prepare('SELECT id FROM bookings WHERE event_year = ? AND user_id = ? AND station_callsign = ? AND slot_start_utc = ?');
     const all = new Set<number>(rows.map((r) => r.id));
-    for (const r of rows) for (const x of sameSlot.all(cfg.year, r.user_id, r.station_callsign, r.slot_start_utc) as { id: number }[]) all.add(x.id);
+    const seenSlots = new Set<string>(); // many rows share one slot: look each (operator, station, slot) up once
+    for (const r of rows) {
+      const key = `${r.user_id}|${r.station_callsign}|${r.slot_start_utc}`;
+      if (seenSlots.has(key)) continue;
+      seenSlots.add(key);
+      for (const x of db
+        .select({ id: bookings.id })
+        .from(bookings)
+        .where(and(eq(bookings.event_year, cfg.year), eq(bookings.user_id, r.user_id), eq(bookings.station_callsign, r.station_callsign), eq(bookings.slot_start_utc, r.slot_start_utc)))
+        .all())
+        all.add(x.id);
+    }
     const gone = [...all];
-    db.transaction(() => {
-      const del = db.prepare('DELETE FROM bookings WHERE id = ?');
-      for (const id of gone) del.run(id);
-    })();
+    db.transaction((tx) => deleteBookingIds(tx, gone));
     const stations = [...new Set(rows.map((r) => r.station_callsign))];
     ctx.hub.broadcast({ type: 'booking.deleted', ids: gone, stations });
     return { status: 200, ids: gone };

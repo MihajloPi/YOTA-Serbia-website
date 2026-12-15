@@ -54,7 +54,7 @@ npm run dev          # API on :3000 and the Vite dev server on :5173 (proxies /a
 In development, emails are captured instead of sent: they are printed to the server console and, with `MAIL_DEV=true`, available at `GET /api/dev/outbox?to=<email>&kind=<kind>` where `kind` is one of `verify`, `login`, `reset`, `booking`, `start-reminder`, `reminder`, `strike`, `ban`, `ban-admin`, `log` (the `secret` field holds the code or token). That endpoint does not exist in production.
 
 ```bash
-npm test                          # Vitest: rules, API, migrations, reminders, i18n, theme contrast
+npm test                          # Vitest: rules, API, migrations, schema, SQL injection, reminders, i18n, theme contrast
 npx playwright install chromium   # once
 npm run test:e2e                  # Playwright end to end, own server on :3200
 npm run typecheck
@@ -193,7 +193,7 @@ git pull && sudo -u yota -H sh -c 'npm ci && npm run build' && sudo systemctl re
 # Docker: git pull && sudo docker-compose up -d --build
 ```
 
-Database migrations run automatically and never delete data.
+Database migrations run automatically and never delete data (hand-written, see docs/development.md).
 
 ## Project structure
 

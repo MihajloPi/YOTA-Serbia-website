@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { and, desc, eq, gt, lt, ne, notInArray, sql } from 'drizzle-orm';
 import { type Ctx, COOKIE, currentUser, requireUser } from '../ctx';
+import { email_codes, login_challenges, sessions, trusted_devices, users, type UserRow } from '../schema';
 import {
   ADMIN_USERNAME,
   callsignProblem,
@@ -47,34 +49,9 @@ export function uaLabel(ua: unknown): string {
   return os ? `${browser} on ${os}` : browser;
 }
 
-interface ChallengeRow {
-  id: number;
-  user_id: number;
-  token_hash: string;
-  binder_hash: string;
-  code_hash: string;
-  email: string;
-  created_at: number;
-  code_sent_at: number;
-  expires_at: number;
-  attempts: number;
-}
+type ChallengeRow = typeof login_challenges.$inferSelect;
 /** "m***@gmail.com": enough to recognise the mailbox, not enough to learn it. */
 const maskEmail = (e: string) => e.replace(/^(.).*(@.*)$/, '$1***$2');
-
-interface UserRow {
-  id: number;
-  callsign: string;
-  password_hash: string;
-  email: string | null;
-  email_verified: number;
-  legacy: number;
-  role: 'user' | 'admin';
-  lang: string;
-  banned: number;
-  first_name: string;
-  last_name: string;
-}
 
 /** The admin account has no email of its own: its mail goes to ADMIN_EMAIL, which is never revealed to clients. */
 const publicUser = (u: UserRow) => ({
@@ -112,7 +89,9 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   }
   const mailAddressOf = (u: { callsign: string; email: string | null }) => (u.callsign === ADMIN_USERNAME ? ctx.adminEmail : u.email);
   const tokenFor = (u: { id: number; password_hash: string }) => pendingToken(u.id, u.password_hash, ctx.secret);
-  const byName = (name: string) => db.prepare('SELECT * FROM users WHERE callsign = ?').get(name) as UserRow | undefined;
+  const byName = (name: string): UserRow | undefined => db.select().from(users).where(eq(users.callsign, name)).get();
+  const byEmail = (email: string): UserRow | undefined => db.select().from(users).where(eq(users.email, email)).get();
+  const byId = (id: number): UserRow | undefined => db.select().from(users).where(eq(users.id, id)).get();
   function badCallsign(reply: FastifyReply, input: unknown) {
     const p = ctx.cfg.allowedPrefixes;
     const reason = callsignProblem(input, p);
@@ -129,11 +108,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
 
   function startSession(reply: FastifyReply, userId: number) {
     const token = newToken();
-    db.prepare('INSERT INTO sessions(token_hash, user_id, expires_at) VALUES (?,?,?)').run(
-      hashToken(token, ctx.secret),
-      userId,
-      ctx.now() + SESSION_MS,
-    );
+    db.insert(sessions).values({ token_hash: hashToken(token, ctx.secret), user_id: userId, expires_at: ctx.now() + SESSION_MS }).run();
     reply.setCookie(COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: ctx.secureCookie, path: '/', maxAge: SESSION_MS / 1000 });
   }
 
@@ -143,12 +118,13 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   function rememberBrowser(req: FastifyRequest, reply: FastifyReply, userId: number) {
     const token = newToken();
     const now = ctx.now();
-    db.transaction(() => {
-      db.prepare('INSERT INTO trusted_devices(user_id, token_hash, created_at, last_used_at, expires_at, label) VALUES (?,?,?,?,?,?)').run(
-        userId, hashToken(token, ctx.secret), now, now, now + TRUSTED_MS, uaLabel(req.headers['user-agent']),
-      );
-      db.prepare('DELETE FROM trusted_devices WHERE user_id = ? AND id NOT IN (SELECT id FROM trusted_devices WHERE user_id = ? ORDER BY id DESC LIMIT ?)').run(userId, userId, MAX_TRUSTED_DEVICES);
-    })();
+    db.transaction((tx) => {
+      tx.insert(trusted_devices)
+        .values({ user_id: userId, token_hash: hashToken(token, ctx.secret), created_at: now, last_used_at: now, expires_at: now + TRUSTED_MS, label: uaLabel(req.headers['user-agent']) })
+        .run();
+      const newest = tx.select({ id: trusted_devices.id }).from(trusted_devices).where(eq(trusted_devices.user_id, userId)).orderBy(desc(trusted_devices.id)).limit(MAX_TRUSTED_DEVICES);
+      tx.delete(trusted_devices).where(and(eq(trusted_devices.user_id, userId), notInArray(trusted_devices.id, newest))).run();
+    });
     setTrustedCookie(reply, token);
   }
   /** Is this browser remembered for THIS user? (a cookie of another user or an expired one never matches) */
@@ -156,9 +132,13 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const token = req.cookies[TRUSTED_COOKIE];
     if (typeof token !== 'string' || token.length < 20 || token.length > 200) return false;
     const now = ctx.now();
-    const row = db.prepare('SELECT id FROM trusted_devices WHERE token_hash = ? AND user_id = ? AND expires_at > ?').get(hashToken(token, ctx.secret), userId, now) as { id: number } | undefined;
+    const row = db
+      .select({ id: trusted_devices.id })
+      .from(trusted_devices)
+      .where(and(eq(trusted_devices.token_hash, hashToken(token, ctx.secret)), eq(trusted_devices.user_id, userId), gt(trusted_devices.expires_at, now)))
+      .get();
     if (!row) return false;
-    db.prepare('UPDATE trusted_devices SET last_used_at = ?, expires_at = ? WHERE id = ?').run(now, now + TRUSTED_MS, row.id);
+    db.update(trusted_devices).set({ last_used_at: now, expires_at: now + TRUSTED_MS }).where(eq(trusted_devices.id, row.id)).run();
     setTrustedCookie(reply, token); // slides the 90 days
     return true;
   }
@@ -166,34 +146,36 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   /** Unverified, never-legacy accounts older than 24h are removed; expired codes too. */
   function purgeStale() {
     const cutoff = new Date(ctx.now() - PENDING_TTL_MS).toISOString();
-    db.prepare('DELETE FROM users WHERE legacy = 0 AND email_verified = 0 AND created_at < ?').run(cutoff);
-    db.prepare('DELETE FROM email_codes WHERE expires_at < ?').run(ctx.now() - 3600 * 1000);
-    db.prepare('DELETE FROM login_challenges WHERE created_at < ?').run(ctx.now() - LOGIN_CHALLENGE_MAX_MS);
-    db.prepare('DELETE FROM trusted_devices WHERE expires_at < ?').run(ctx.now());
+    db.delete(users).where(and(eq(users.legacy, 0), eq(users.email_verified, 0), lt(users.created_at, cutoff))).run();
+    db.delete(email_codes).where(lt(email_codes.expires_at, ctx.now() - 3600 * 1000)).run();
+    db.delete(login_challenges).where(lt(login_challenges.created_at, ctx.now() - LOGIN_CHALLENGE_MAX_MS)).run();
+    db.delete(trusted_devices).where(lt(trusted_devices.expires_at, ctx.now())).run();
   }
+
+  const lastCode = (userId: number, purpose: 'verify' | 'reset') =>
+    db
+      .select({ created_at: email_codes.created_at })
+      .from(email_codes)
+      .where(and(eq(email_codes.user_id, userId), eq(email_codes.purpose, purpose)))
+      .orderBy(desc(email_codes.id))
+      .limit(1)
+      .get();
 
   /**
    * Create + email a fresh 6-digit code (replaces older ones). Returns why nothing was sent, or 'sent'.
    * `force` skips the resend cooldown (used when a pending registration is replaced).
    */
   function sendVerifyCode(u: { id: number; callsign: string; email: string; lang: string; firstName?: string }, force = false): 'sent' | 'cooldown' | 'limited' {
-    const last = db
-      .prepare("SELECT created_at FROM email_codes WHERE user_id = ? AND purpose = 'verify' ORDER BY id DESC LIMIT 1")
-      .get(u.id) as { created_at: number } | undefined;
+    const last = lastCode(u.id, 'verify');
     if (!force && last && ctx.now() - last.created_at < RESEND_COOLDOWN_MS) return 'cooldown';
     if (limiters.mailAddress.hit(u.email) > 0) return 'limited';
     const code = newCode();
-    db.transaction(() => {
-      db.prepare("DELETE FROM email_codes WHERE user_id = ? AND purpose = 'verify'").run(u.id);
-      db.prepare('INSERT INTO email_codes(user_id, purpose, code_hash, email, expires_at, attempts, created_at) VALUES (?,?,?,?,?,0,?)').run(
-        u.id,
-        'verify',
-        hashCode(code, u.id, 'verify', ctx.secret),
-        u.email,
-        ctx.now() + CODE_TTL_MS,
-        ctx.now(),
-      );
-    })();
+    db.transaction((tx) => {
+      tx.delete(email_codes).where(and(eq(email_codes.user_id, u.id), eq(email_codes.purpose, 'verify'))).run();
+      tx.insert(email_codes)
+        .values({ user_id: u.id, purpose: 'verify', code_hash: hashCode(code, u.id, 'verify', ctx.secret), email: u.email, expires_at: ctx.now() + CODE_TTL_MS, attempts: 0, created_at: ctx.now() })
+        .run();
+    });
     ctx.mailer.enqueue(verificationEmail(u.email, { callsign: u.callsign, firstName: u.firstName }, code, asLang(u.lang), ctx.publicUrl));
     return 'sent';
   }
@@ -234,7 +216,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const existing = byName(callsign);
     if (existing && (existing.email_verified === 1 || existing.legacy === 1))
       return bad(reply, 409, 'callsign_taken', 'That callsign is already registered.');
-    const owner = isAdmin ? undefined : (db.prepare('SELECT * FROM users WHERE email = ?').get(email) as UserRow | undefined);
+    const owner = isAdmin ? undefined : byEmail(email);
     if (owner && owner.id !== existing?.id && (owner.email_verified === 1 || owner.legacy === 1))
       return bad(reply, 409, 'email_taken', 'That email address is already registered.');
     // checked BEFORE anything changes: a throttled request must not invalidate the pending owner's code/token
@@ -246,20 +228,20 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const nowIso = new Date(ctx.now()).toISOString();
     const hash = hashPassword(b.password as string);
     // exactly one pending row per callsign and per email
-    const id = db.transaction(() => {
-      if (owner && owner.id !== existing?.id) db.prepare('DELETE FROM users WHERE id = ?').run(owner.id); // stale pending entry
+    const id = db.transaction((tx) => {
+      if (owner && owner.id !== existing?.id) tx.delete(users).where(eq(users.id, owner.id)).run(); // stale pending entry
       if (existing) {
-        db.prepare('UPDATE users SET password_hash=?, email=?, lang=?, role=?, created_at=?, first_name=?, last_name=?, email_verified=0 WHERE id=?').run(
-          hash, stored, lang, role, nowIso, names.first, names.last, existing.id,
-        );
-        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+        tx.update(users)
+          .set({ password_hash: hash, email: stored, lang, role, created_at: nowIso, first_name: names.first, last_name: names.last, email_verified: 0 })
+          .where(eq(users.id, existing.id))
+          .run();
+        tx.delete(sessions).where(eq(sessions.user_id, existing.id)).run();
         return existing.id;
       }
       return Number(
-        db.prepare('INSERT INTO users(callsign, password_hash, email, role, created_at, lang, first_name, last_name) VALUES (?,?,?,?,?,?,?,?)')
-          .run(callsign, hash, stored, role, nowIso, lang, names.first, names.last).lastInsertRowid,
+        tx.insert(users).values({ callsign, password_hash: hash, email: stored, role, created_at: nowIso, lang, first_name: names.first, last_name: names.last }).run().lastInsertRowid,
       );
-    })();
+    });
     if (sendVerifyCode({ id, callsign, email, lang, firstName: names.first }, true) === 'limited') return tooMany(reply, 3600);
     return reply.code(201).send({
       needsVerification: true,
@@ -289,25 +271,29 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!mayVerify(req, user, b.pendingToken)) return invalid();
     const address = mailAddressOf(user);
     const row = db
-      .prepare("SELECT * FROM email_codes WHERE user_id = ? AND purpose = 'verify' ORDER BY id DESC LIMIT 1")
-      .get(user.id) as { id: number; code_hash: string; email: string; expires_at: number; attempts: number } | undefined;
+      .select()
+      .from(email_codes)
+      .where(and(eq(email_codes.user_id, user.id), eq(email_codes.purpose, 'verify')))
+      .orderBy(desc(email_codes.id))
+      .limit(1)
+      .get();
     if (!row) return invalid();
     if (row.expires_at <= ctx.now() || row.email !== address) {
-      db.prepare('DELETE FROM email_codes WHERE id = ?').run(row.id);
+      db.delete(email_codes).where(eq(email_codes.id, row.id)).run();
       return bad(reply, 400, 'code_expired', 'That code has expired. Request a new one.');
     }
     if (row.attempts >= MAX_CODE_ATTEMPTS)
       return bad(reply, 400, 'code_locked', 'Too many wrong attempts. Request a new code.');
     if (!safeEqualHex(hashCode(code, user.id, 'verify', ctx.secret), row.code_hash)) {
-      db.prepare('UPDATE email_codes SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+      db.update(email_codes).set({ attempts: sql`${email_codes.attempts} + 1` }).where(eq(email_codes.id, row.id)).run();
       const left = MAX_CODE_ATTEMPTS - row.attempts - 1;
       if (left <= 0) return bad(reply, 400, 'code_locked', 'Too many wrong attempts. Request a new code.');
       return bad(reply, 400, 'invalid_code', 'That code is not correct.', { attemptsLeft: left });
     }
-    db.transaction(() => {
-      db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(user.id);
-      db.prepare("DELETE FROM email_codes WHERE user_id = ? AND purpose = 'verify'").run(user.id);
-    })();
+    db.transaction((tx) => {
+      tx.update(users).set({ email_verified: 1 }).where(eq(users.id, user.id)).run();
+      tx.delete(email_codes).where(and(eq(email_codes.user_id, user.id), eq(email_codes.purpose, 'verify'))).run();
+    });
     startSession(reply, user.id);
     // the browser that just proved its mailbox is remembered like after a login code (never for the admin account)
     if (user.callsign !== ADMIN_USERNAME) rememberBrowser(req, reply, user.id);
@@ -414,13 +400,17 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const code = newCode();
     const tokenHash = hashToken(token, ctx.secret);
     const now = ctx.now();
-    db.transaction(() => {
-      db.prepare(
-        'INSERT INTO login_challenges(user_id, token_hash, binder_hash, code_hash, email, created_at, code_sent_at, expires_at, attempts) VALUES (?,?,?,?,?,?,?,?,0)',
-      ).run(row.id, tokenHash, hashToken(binder, ctx.secret), hashCode(code, row.id, `login:${tokenHash}`, ctx.secret), address, now, now, now + LOGIN_CODE_TTL_MS);
+    db.transaction((tx) => {
+      tx.insert(login_challenges)
+        .values({
+          user_id: row.id, token_hash: tokenHash, binder_hash: hashToken(binder, ctx.secret), code_hash: hashCode(code, row.id, `login:${tokenHash}`, ctx.secret),
+          email: address, created_at: now, code_sent_at: now, expires_at: now + LOGIN_CODE_TTL_MS, attempts: 0,
+        })
+        .run();
       // a few parallel sign-ins (phone + computer) are fine; older ones are dropped
-      db.prepare('DELETE FROM login_challenges WHERE user_id = ? AND id NOT IN (SELECT id FROM login_challenges WHERE user_id = ? ORDER BY id DESC LIMIT 3)').run(row.id, row.id);
-    })();
+      const newest = tx.select({ id: login_challenges.id }).from(login_challenges).where(eq(login_challenges.user_id, row.id)).orderBy(desc(login_challenges.id)).limit(3);
+      tx.delete(login_challenges).where(and(eq(login_challenges.user_id, row.id), notInArray(login_challenges.id, newest))).run();
+    });
     reply.setCookie(LOGIN_COOKIE, binder, { httpOnly: true, sameSite: 'strict', secure: ctx.secureCookie, path: '/api/auth/login', maxAge: LOGIN_CHALLENGE_MAX_MS / 1000 });
     mailLoginCode(row, address, code, chosen);
     return reply.send({
@@ -435,7 +425,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   /** The challenge of this browser (token from the page + binder cookie), or null. A wrong token never touches any counter. */
   function challengeOf(req: FastifyRequest, token: unknown): ChallengeRow | 'replaced' | null {
     if (typeof token !== 'string' || token.length < 20 || token.length > 100) return null;
-    const row = db.prepare('SELECT * FROM login_challenges WHERE token_hash = ?').get(hashToken(token, ctx.secret)) as ChallengeRow | undefined;
+    const row = db.select().from(login_challenges).where(eq(login_challenges.token_hash, hashToken(token, ctx.secret))).get();
     if (!row) return null;
     const binder = req.cookies[LOGIN_COOKIE];
     // a second sign-in in this browser (another tab) replaced the binder cookie: the first tab's code is superseded
@@ -454,24 +444,24 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!row) return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
     if (!/^\d{6}$/.test(code)) return bad(reply, 400, 'invalid_code', 'That code is not correct.', { attemptsLeft: Math.max(0, MAX_CODE_ATTEMPTS - row.attempts) });
     const now = ctx.now();
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) as UserRow | undefined;
+    const user = byId(row.user_id);
     if (!user || row.created_at + LOGIN_CHALLENGE_MAX_MS <= now || mailAddressOf(user) !== row.email) {
-      db.prepare('DELETE FROM login_challenges WHERE id = ?').run(row.id);
+      db.delete(login_challenges).where(eq(login_challenges.id, row.id)).run();
       return bad(reply, 400, 'code_expired', 'That code has expired. Sign in again.');
     }
     // only the code is stale: the challenge stays so a new code can be requested (resend) within the 30 minute cap
     if (row.expires_at <= now) return bad(reply, 400, 'code_expired', 'That code has expired. Ask for a new code.');
     if (row.attempts >= MAX_CODE_ATTEMPTS) return bad(reply, 400, 'code_locked', 'Too many wrong attempts. Sign in again.');
     if (!safeEqualHex(hashCode(code, user.id, `login:${row.token_hash}`, ctx.secret), row.code_hash)) {
-      db.prepare('UPDATE login_challenges SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+      db.update(login_challenges).set({ attempts: sql`${login_challenges.attempts} + 1` }).where(eq(login_challenges.id, row.id)).run();
       const left = MAX_CODE_ATTEMPTS - row.attempts - 1;
       if (left <= 0) return bad(reply, 400, 'code_locked', 'Too many wrong attempts. Sign in again.');
       return bad(reply, 400, 'invalid_code', 'That code is not correct.', { attemptsLeft: left });
     }
     // single use: whoever deletes the row first wins; a parallel or replayed request finds nothing
-    if (db.prepare('DELETE FROM login_challenges WHERE id = ?').run(row.id).changes !== 1)
+    if (db.delete(login_challenges).where(eq(login_challenges.id, row.id)).run().changes !== 1)
       return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
-    db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(user.id);
+    db.delete(login_challenges).where(eq(login_challenges.user_id, user.id)).run();
     reply.clearCookie(LOGIN_COOKIE, { path: '/api/auth/login' });
     startSession(reply, user.id);
     if (user.callsign !== ADMIN_USERNAME) rememberBrowser(req, reply, user.id);
@@ -486,9 +476,9 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     if (row === 'replaced') return bad(reply, 400, 'code_replaced', replacedMsg);
     if (!row) return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
     const now = ctx.now();
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) as UserRow | undefined;
+    const user = byId(row.user_id);
     if (!user || row.created_at + LOGIN_CHALLENGE_MAX_MS <= now || mailAddressOf(user) !== row.email) {
-      db.prepare('DELETE FROM login_challenges WHERE id = ?').run(row.id);
+      db.delete(login_challenges).where(eq(login_challenges.id, row.id)).run();
       return bad(reply, 400, 'invalid_challenge', 'This sign-in attempt is not valid any more. Sign in again.');
     }
     const cooling = row.code_sent_at + RESEND_COOLDOWN_MS - now;
@@ -496,16 +486,20 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const refused = loginMailGate(req, reply, user, row.email);
     if (refused) return refused;
     const code = newCode();
-    db.prepare('UPDATE login_challenges SET code_hash = ?, code_sent_at = ?, expires_at = ?, attempts = 0 WHERE id = ?').run(
-      hashCode(code, user.id, `login:${row.token_hash}`, ctx.secret), now, Math.min(now + LOGIN_CODE_TTL_MS, row.created_at + LOGIN_CHALLENGE_MAX_MS), row.id,
-    );
+    db.update(login_challenges)
+      .set({
+        code_hash: hashCode(code, user.id, `login:${row.token_hash}`, ctx.secret), code_sent_at: now,
+        expires_at: Math.min(now + LOGIN_CODE_TTL_MS, row.created_at + LOGIN_CHALLENGE_MAX_MS), attempts: 0,
+      })
+      .where(eq(login_challenges.id, row.id))
+      .run();
     mailLoginCode(user, row.email, code, uiLang((req.body as { lang?: unknown } | null)?.lang));
     return { ok: true, sent: true, resendAfter: RESEND_COOLDOWN_MS / 1000 };
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
     const token = req.cookies[COOKIE];
-    if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token, ctx.secret));
+    if (token) db.delete(sessions).where(eq(sessions.token_hash, hashToken(token, ctx.secret))).run();
     reply.clearCookie(COOKIE, { path: '/' });
     return { ok: true };
   });
@@ -521,24 +515,22 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     if (typeof id === 'string') {
       const email = id.includes('@') ? normalizeEmail(id) : null;
       const cs = id.includes('@') ? null : normalizeUsername(id, ctx.cfg.allowedPrefixes);
-      if (email) u = db.prepare('SELECT * FROM users WHERE email = ?').get(email) as UserRow | undefined;
+      if (email) u = byEmail(email);
       else if (cs) u = byName(cs);
     }
     // Pending (never verified, non-legacy) accounts do not exist for this purpose.
     const to = u ? mailAddressOf(u) : null;
     if (u && to && (u.email_verified === 1 || u.legacy === 1)) {
-      const last = db
-        .prepare("SELECT created_at FROM email_codes WHERE user_id = ? AND purpose = 'reset' ORDER BY id DESC LIMIT 1")
-        .get(u.id) as { created_at: number } | undefined;
+      const last = lastCode(u.id, 'reset');
       const cooling = last && ctx.now() - last.created_at < RESEND_COOLDOWN_MS;
       if (!cooling && ctx.limiters.mailAddress.hit(to) === 0) {
         const token = newToken();
-        db.transaction(() => {
-          db.prepare("DELETE FROM email_codes WHERE user_id = ? AND purpose = 'reset'").run(u!.id);
-          db.prepare('INSERT INTO email_codes(user_id, purpose, code_hash, email, expires_at, attempts, created_at) VALUES (?,?,?,?,?,0,?)').run(
-            u!.id, 'reset', hashToken(token, ctx.secret), to, ctx.now() + RESET_TTL_MS, ctx.now(),
-          );
-        })();
+        db.transaction((tx) => {
+          tx.delete(email_codes).where(and(eq(email_codes.user_id, u!.id), eq(email_codes.purpose, 'reset'))).run();
+          tx.insert(email_codes)
+            .values({ user_id: u!.id, purpose: 'reset', code_hash: hashToken(token, ctx.secret), email: to, expires_at: ctx.now() + RESET_TTL_MS, attempts: 0, created_at: ctx.now() })
+            .run();
+        });
         const link = `${ctx.publicUrl.replace(/\/+$/, '')}/reset-password?token=${encodeURIComponent(token)}`;
         ctx.mailer.enqueue(resetEmail(to, { callsign: u.callsign, firstName: u.first_name }, link, pageLang ?? asLang(u.lang), ctx.publicUrl));
       }
@@ -553,24 +545,26 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const invalid = () => bad(reply, 400, 'invalid_token', 'This reset link is invalid or has expired.');
     if (typeof b.token !== 'string' || b.token.length < 20 || b.token.length > 100) return invalid();
     const row = db
-      .prepare("SELECT * FROM email_codes WHERE purpose = 'reset' AND code_hash = ?")
-      .get(hashToken(b.token, ctx.secret)) as { id: number; user_id: number; email: string; expires_at: number } | undefined;
+      .select()
+      .from(email_codes)
+      .where(and(eq(email_codes.purpose, 'reset'), eq(email_codes.code_hash, hashToken(b.token, ctx.secret))))
+      .get();
     if (!row) return invalid();
     if (row.expires_at <= ctx.now()) {
-      db.prepare('DELETE FROM email_codes WHERE id = ?').run(row.id);
+      db.delete(email_codes).where(eq(email_codes.id, row.id)).run();
       return invalid();
     }
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id) as UserRow | undefined;
+    const user = byId(row.user_id);
     if (!user || mailAddressOf(user) !== row.email) return invalid();
     const problem = checkPassword(b.password, { callsign: user.callsign, email: row.email });
     if (problem) return bad(reply, 400, problem, PASSWORD_MESSAGES[problem]);
-    db.transaction(() => {
-      db.prepare('UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?').run(hashPassword(b.password as string), user.id);
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
-      db.prepare('DELETE FROM email_codes WHERE user_id = ?').run(user.id);
-      db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(user.id);
-      db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(user.id);
-    })();
+    db.transaction((tx) => {
+      tx.update(users).set({ password_hash: hashPassword(b.password as string), email_verified: 1 }).where(eq(users.id, user.id)).run();
+      tx.delete(sessions).where(eq(sessions.user_id, user.id)).run();
+      tx.delete(email_codes).where(eq(email_codes.user_id, user.id)).run();
+      tx.delete(login_challenges).where(eq(login_challenges.user_id, user.id)).run();
+      tx.delete(trusted_devices).where(eq(trusted_devices.user_id, user.id)).run();
+    });
     return { ok: true };
   });
 
@@ -583,7 +577,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const key = String(u.id);
     const wait = limiters.pwChange.blockedFor(key);
     if (wait) return tooMany(reply, wait);
-    const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(u.id) as { password_hash: string };
+    const row = db.select({ password_hash: users.password_hash }).from(users).where(eq(users.id, u.id)).get()!;
     if (typeof b.current !== 'string' || !verifyPassword(b.current, row.password_hash)) {
       limiters.pwChange.fail(key);
       return bad(reply, 403, 'wrong_current_password', 'The current password is wrong.');
@@ -592,12 +586,12 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     const problem = checkPassword(b.next, { callsign: u.callsign, email: u.email });
     if (problem) return bad(reply, 400, problem, PASSWORD_MESSAGES[problem]);
     const keep = hashToken(req.cookies[COOKIE] ?? '', ctx.secret);
-    db.transaction(() => {
-      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(b.next as string), u.id);
-      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(u.id, keep);
-      db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(u.id);
-      db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(u.id);
-    })();
+    db.transaction((tx) => {
+      tx.update(users).set({ password_hash: hashPassword(b.next as string) }).where(eq(users.id, u.id)).run();
+      tx.delete(sessions).where(and(eq(sessions.user_id, u.id), ne(sessions.token_hash, keep))).run();
+      tx.delete(login_challenges).where(eq(login_challenges.user_id, u.id)).run();
+      tx.delete(trusted_devices).where(eq(trusted_devices.user_id, u.id)).run();
+    });
     return { ok: true };
   });
 
@@ -610,9 +604,9 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!email) return bad(reply, 400, 'invalid_email', 'Invalid email address.');
     const wait = limiters.mailIp.hit(req.ip);
     if (wait) return tooMany(reply, wait);
-    const owner = db.prepare('SELECT id FROM users WHERE email = ?').get(email) as { id: number } | undefined;
+    const owner = byEmail(email);
     if (owner && owner.id !== u.id) return bad(reply, 409, 'email_taken', 'That email address is already registered.');
-    if (u.email !== email) db.prepare("UPDATE users SET email = ? WHERE id = ?").run(email, u.id);
+    if (u.email !== email) db.update(users).set({ email }).where(eq(users.id, u.id)).run();
     const r = sendVerifyCode({ id: u.id, callsign: u.callsign, email, lang: uiLang((req.body as { lang?: unknown } | null)?.lang) ?? u.lang, firstName: u.firstName }, u.email !== email);
     if (r === 'limited') return tooMany(reply, 3600);
     return { ok: true, resendAfter: RESEND_COOLDOWN_MS / 1000, email };
@@ -624,7 +618,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     if (u.role === 'admin') return bad(reply, 403, 'forbidden', 'The admin account has no name.');
     const names = readNames((req.body ?? {}) as Record<string, unknown>);
     if ('error' in names) return bad(reply, 400, names.error, names.message);
-    db.prepare('UPDATE users SET first_name = ?, last_name = ? WHERE id = ?').run(names.first, names.last, u.id);
+    db.update(users).set({ first_name: names.first, last_name: names.last }).where(eq(users.id, u.id)).run();
     return { ok: true, firstName: names.first, lastName: names.last };
   });
 
@@ -632,11 +626,11 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
   app.post('/api/me/sign-out-everywhere', async (req, reply) => {
     const u = currentUser(ctx, req);
     if (!u) return bad(reply, 401, 'unauthorized', 'Please log in.');
-    db.transaction(() => {
-      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
-      db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(u.id);
-      db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(u.id);
-    })();
+    db.transaction((tx) => {
+      tx.delete(sessions).where(eq(sessions.user_id, u.id)).run();
+      tx.delete(trusted_devices).where(eq(trusted_devices.user_id, u.id)).run();
+      tx.delete(login_challenges).where(eq(login_challenges.user_id, u.id)).run();
+    });
     reply.clearCookie(COOKIE, { path: '/' });
     reply.clearCookie(TRUSTED_COOKIE, { path: '/' });
     return { ok: true };
@@ -647,7 +641,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!u) return reply;
     const lang = (req.body as { lang?: unknown } | null)?.lang;
     if (!LANGS.includes(lang as Lang)) return bad(reply, 400, 'invalid_lang', 'Unsupported language.');
-    db.prepare('UPDATE users SET lang = ? WHERE id = ?').run(lang as Lang, u.id);
+    db.update(users).set({ lang: lang as Lang }).where(eq(users.id, u.id)).run();
     return { ok: true, lang };
   });
   return { purgeStale };

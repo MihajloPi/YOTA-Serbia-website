@@ -6,7 +6,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { and, asc, desc, eq, getTableColumns } from 'drizzle-orm';
 import { type Ctx, requireAdmin, requireUser, requireVerified } from '../ctx';
+import { log_receipts, logs, operating_sessions, users } from '../schema';
 import { STRIKE_LIMIT, sessionTags, settleLogs, strikeCount, syncSessions } from '../reminders';
 import { toIso } from '../bookingRules';
 import { cleanText } from '../auth';
@@ -43,22 +45,9 @@ export function inspectLog(data: Buffer): { qsos: number } | null {
   return null;
 }
 
-interface Row {
-  id: number;
-  user_id: number;
-  callsign: string;
-  first_name: string;
-  last_name: string;
-  station_callsign: string;
-  note: string;
-  filename: string;
-  file: string;
-  size: number;
-  qso_count: number;
-  forwarded: number;
-  created_at: string;
-}
-const SELECT = 'SELECT l.*, u.callsign, u.first_name, u.last_name FROM logs l JOIN users u ON u.id = l.user_id';
+type Row = typeof logs.$inferSelect & { callsign: string; first_name: string; last_name: string };
+/** A log row joined with its sender (names are only ever sent to the admin). */
+const LOG_FIELDS = { ...getTableColumns(logs), callsign: users.callsign, first_name: users.first_name, last_name: users.last_name };
 const publicLog = (r: Row) => ({
   id: r.id,
   callsign: r.callsign,
@@ -73,7 +62,8 @@ const publicLog = (r: Row) => ({
 
 export function logRoutes(app: FastifyInstance, ctx: Ctx) {
   const { db, cfg } = ctx;
-  const byId = (id: unknown) => db.prepare(`${SELECT} WHERE l.id = ?`).get(Number(id) || 0) as Row | undefined;
+  const selectLogs = () => db.select(LOG_FIELDS).from(logs).innerJoin(users, eq(users.id, logs.user_id));
+  const byId = (id: unknown): Row | undefined => selectLogs().where(eq(logs.id, Number(id) || 0)).get();
 
   // only verified operators; checked before the (large) body is read
   async function uploader(req: FastifyRequest, reply: FastifyReply) {
@@ -105,20 +95,26 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
     await mkdir(ctx.logDir, { recursive: true });
     await writeFile(join(ctx.logDir, file), data);
     const id = db
-      .prepare('INSERT INTO logs(user_id, station_callsign, note, filename, file, size, qso_count, created_at) VALUES (?,?,?,?,?,?,?,?)')
-      .run(u.id, station, note, filename, file, data.length, info.qsos, new Date(ctx.now()).toISOString()).lastInsertRowid;
+      .insert(logs)
+      .values({ user_id: u.id, station_callsign: station, note, filename, file, size: data.length, qso_count: info.qsos, created_at: new Date(ctx.now()).toISOString() })
+      .run().lastInsertRowid;
 
-    db.prepare('INSERT INTO log_receipts(user_id, station_callsign, created_at) VALUES (?,?,?)').run(u.id, station, new Date(ctx.now()).toISOString());
+    db.insert(log_receipts).values({ user_id: u.id, station_callsign: station, created_at: new Date(ctx.now()).toISOString() }).run();
     syncSessions(ctx, u.id);
-    const waiting = db.prepare("SELECT id, start_ms, end_ms FROM operating_sessions WHERE user_id = ? AND station_callsign = ? AND status = 'open' ORDER BY start_ms").all(u.id, station) as { id: number; start_ms: number; end_ms: number }[];
+    const waiting = db
+      .select({ id: operating_sessions.id, start_ms: operating_sessions.start_ms, end_ms: operating_sessions.end_ms })
+      .from(operating_sessions)
+      .where(and(eq(operating_sessions.user_id, u.id), eq(operating_sessions.station_callsign, station), eq(operating_sessions.status, 'open')))
+      .orderBy(asc(operating_sessions.start_ms))
+      .all();
     settleLogs(ctx, u.id); // covers every open session on this station that has started
     const covered = waiting
-      .filter((w) => (db.prepare('SELECT status FROM operating_sessions WHERE id = ?').get(w.id) as { status: string } | undefined)?.status === 'satisfied')
+      .filter((w) => db.select({ status: operating_sessions.status }).from(operating_sessions).where(eq(operating_sessions.id, w.id)).get()?.status === 'satisfied')
       .map((w) => ({ startMs: w.start_ms, endMs: w.end_ms, ...sessionTags(ctx, u.id, station, w.start_ms, w.end_ms) }));
     // fire-and-forget notification to the owner; a mail problem never fails the upload
     try {
       if (ctx.adminEmail) {
-        const admin = db.prepare("SELECT lang FROM users WHERE callsign = 'admin'").get() as { lang: string } | undefined;
+        const admin = db.select({ lang: users.lang }).from(users).where(eq(users.callsign, 'admin')).get();
         ctx.mailer.enqueue(
           logNotificationEmail(
             ctx.adminEmail,
@@ -141,8 +137,11 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!u) return reply;
     settleLogs(ctx, u.id);
     const pending = db
-      .prepare("SELECT station_callsign AS station, start_ms, end_ms, deadline_ms FROM operating_sessions WHERE user_id = ? AND status = 'open' AND event_year = ? ORDER BY end_ms")
-      .all(u.id, cfg.year) as { station: string; start_ms: number; end_ms: number; deadline_ms: number }[];
+      .select({ station: operating_sessions.station_callsign, start_ms: operating_sessions.start_ms, end_ms: operating_sessions.end_ms, deadline_ms: operating_sessions.deadline_ms })
+      .from(operating_sessions)
+      .where(and(eq(operating_sessions.user_id, u.id), eq(operating_sessions.status, 'open'), eq(operating_sessions.event_year, cfg.year)))
+      .orderBy(asc(operating_sessions.end_ms))
+      .all();
     return {
       banned: u.banned,
       strikes: strikeCount(ctx, u.id),
@@ -154,13 +153,13 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
   app.get('/api/my/logs', async (req, reply) => {
     const u = requireVerified(ctx, req, reply);
     if (!u) return reply;
-    return { logs: (db.prepare(`${SELECT} WHERE l.user_id = ? ORDER BY l.id DESC`).all(u.id) as Row[]).map(publicLog) };
+    return { logs: selectLogs().where(eq(logs.user_id, u.id)).orderBy(desc(logs.id)).all().map(publicLog) };
   });
 
   app.get('/api/admin/logs', async (req, reply) => {
     if (!requireAdmin(ctx, req, reply)) return reply;
     // names are added for the admin only
-    return { logs: (db.prepare(`${SELECT} ORDER BY l.id DESC`).all() as Row[]).map((r) => ({ ...publicLog(r), firstName: r.first_name, lastName: r.last_name })) };
+    return { logs: selectLogs().orderBy(desc(logs.id)).all().map((r) => ({ ...publicLog(r), firstName: r.first_name, lastName: r.last_name })) };
   });
 
   app.get('/api/admin/logs/:id/file', async (req, reply) => {
@@ -181,7 +180,7 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Log not found.' });
     const forwarded = (req.body as { forwarded?: unknown } | null)?.forwarded;
     if (typeof forwarded !== 'boolean') return reply.code(400).send({ error: 'bad_request', message: 'forwarded must be true or false.' });
-    db.prepare('UPDATE logs SET forwarded = ? WHERE id = ?').run(forwarded ? 1 : 0, row.id);
+    db.update(logs).set({ forwarded: forwarded ? 1 : 0 }).where(eq(logs.id, row.id)).run();
     return { log: publicLog(byId(row.id)!) };
   });
 
@@ -189,7 +188,7 @@ export function logRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!requireAdmin(ctx, req, reply)) return reply;
     const row = byId((req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Log not found.' });
-    db.prepare('DELETE FROM logs WHERE id = ?').run(row.id);
+    db.delete(logs).where(eq(logs.id, row.id)).run();
     await rm(join(ctx.logDir, row.file), { force: true });
     return { ok: true };
   });

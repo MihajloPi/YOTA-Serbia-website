@@ -6,7 +6,9 @@
  * All state lives in the database (operating_sessions), so restarts never repeat a reminder or a strike.
  * The server has to be running for reminders to be sent (index.ts calls runReminders every minute).
  */
+import { and, asc, eq, gt, gte, inArray, lt, ne, notExists, sql } from 'drizzle-orm';
 import type { Ctx } from './ctx';
+import { app_meta, bookings, log_receipts, operating_sessions, start_reminders, trusted_devices, users, type UserRow } from './schema';
 import { banAdminEmail, banEmail, logReminderEmail, startReminderEmail, strikeEmail } from './emails';
 import { asLang } from './format';
 import { SLOT_MS } from './bookingRules';
@@ -19,32 +21,11 @@ const LATE_MS = 15 * 60_000;
 export const GRACE_MS = 24 * HOUR;
 export const STRIKE_LIMIT = 3;
 
-export interface SessionRow {
-  id: number;
-  user_id: number;
-  event_year: number;
-  station_callsign: string;
-  start_ms: number;
-  end_ms: number;
-  deadline_ms: number;
-  stage: number;
-  status: 'open' | 'satisfied' | 'struck';
-  cleared: number;
-}
-interface UserRow {
-  id: number;
-  callsign: string;
-  email: string | null;
-  email_verified: number;
-  legacy: number;
-  lang: string;
-  banned: number;
-  first_name: string;
-}
+export type SessionRow = typeof operating_sessions.$inferSelect;
 
 /** Sessions that ended before this moment (the first start with this feature) never get reminders or strikes. */
 export function initReminders(ctx: Ctx) {
-  ctx.db.prepare("INSERT OR IGNORE INTO app_meta(key, value) VALUES ('reminders_since', ?)").run(String(ctx.now()));
+  ctx.db.insert(app_meta).values({ key: 'reminders_since', value: String(ctx.now()) }).onConflictDoNothing().run();
   releaseOldBans(ctx);
 }
 
@@ -53,13 +34,13 @@ export function initReminders(ctx: Ctx) {
  * when the user has no uncleared strike left in the CURRENT year (old rows stay in the table, nothing is deleted).
  */
 export function releaseOldBans(ctx: Ctx) {
-  ctx.db
-    .prepare(
-      "UPDATE users SET banned = 0 WHERE banned = 1 AND role <> 'admin' AND NOT EXISTS (SELECT 1 FROM operating_sessions o WHERE o.user_id = users.id AND o.event_year = ? AND o.status = 'struck' AND o.cleared = 0)",
-    )
-    .run(ctx.cfg.year);
+  const stillStruck = ctx.db
+    .select({ one: sql`1` })
+    .from(operating_sessions)
+    .where(and(eq(operating_sessions.user_id, users.id), eq(operating_sessions.event_year, ctx.cfg.year), eq(operating_sessions.status, 'struck'), eq(operating_sessions.cleared, 0)));
+  ctx.db.update(users).set({ banned: 0 }).where(and(eq(users.banned, 1), ne(users.role, 'admin'), notExists(stillStruck))).run();
 }
-const since = (ctx: Ctx) => Number((ctx.db.prepare("SELECT value FROM app_meta WHERE key = 'reminders_since'").get() as { value: string }).value);
+const since = (ctx: Ctx) => Number(ctx.db.select({ value: app_meta.value }).from(app_meta).where(eq(app_meta.key, 'reminders_since')).get()!.value);
 
 /**
  * Bring operating_sessions in line with the bookings (cancellations and admin edits are picked up here).
@@ -80,16 +61,19 @@ export function syncSessions(ctx: Ctx, userId?: number) {
   const { db, cfg } = ctx;
   const now = ctx.now();
   const from = since(ctx);
-  const only = userId === undefined ? '' : ' AND user_id = ?';
-  const args = userId === undefined ? [cfg.year] : [cfg.year, userId];
-  db.transaction(() => {
-    const blocks = db
-      .prepare(
-        `SELECT DISTINCT user_id, station_callsign AS station, slot_start_utc AS slot FROM bookings
-         WHERE event_year = ?${only} AND user_id IN (SELECT id FROM users WHERE role <> 'admin')
-         ORDER BY user_id, station_callsign, slot_start_utc`,
+  db.transaction((tx) => {
+    const blocks = tx
+      .selectDistinct({ user_id: bookings.user_id, station: bookings.station_callsign, slot: bookings.slot_start_utc })
+      .from(bookings)
+      .where(
+        and(
+          eq(bookings.event_year, cfg.year),
+          userId === undefined ? undefined : eq(bookings.user_id, userId),
+          inArray(bookings.user_id, tx.select({ id: users.id }).from(users).where(ne(users.role, 'admin'))),
+        ),
       )
-      .all(...args) as { user_id: number; station: string; slot: string }[];
+      .orderBy(asc(bookings.user_id), asc(bookings.station_callsign), asc(bookings.slot_start_utc))
+      .all();
     const merged: { userId: number; station: string; start: number; end: number }[] = [];
     for (const b of blocks) {
       const start = Date.parse(b.slot);
@@ -101,7 +85,12 @@ export function syncSessions(ctx: Ctx, userId?: number) {
       o.user_id === s.userId && o.station_callsign === s.station && o.start_ms < s.end && o.end_ms > s.start;
     const ended = merged.filter((s) => s.end <= now && s.end > from);
 
-    const old = db.prepare(`SELECT * FROM operating_sessions WHERE event_year = ?${only} ORDER BY end_ms, id`).all(...args) as SessionRow[];
+    const old = tx
+      .select()
+      .from(operating_sessions)
+      .where(and(eq(operating_sessions.event_year, cfg.year), userId === undefined ? undefined : eq(operating_sessions.user_id, userId)))
+      .orderBy(asc(operating_sessions.end_ms), asc(operating_sessions.id))
+      .all();
     const claimed = new Set<number>();
     const matched = new Map<(typeof ended)[number], SessionRow>();
     // 1) the stored session with the very same end is the same session; 2) otherwise the one overlapping most
@@ -126,9 +115,8 @@ export function syncSessions(ctx: Ctx, userId?: number) {
       cand.sort((x, y) => Math.min(y.end_ms, s.end) - Math.max(y.start_ms, s.start) - (Math.min(x.end_ms, s.end) - Math.max(x.start_ms, s.start)));
       if (cand[0]) { claimed.add(cand[0].id); matched.set(s, cand[0]); }
     }
-    const insert = db.prepare(
-      'INSERT INTO operating_sessions(user_id, event_year, station_callsign, start_ms, end_ms, deadline_ms, stage, status, cleared) VALUES (?,?,?,?,?,?,?,?,?)',
-    );
+    const insert = (user_id: number, station_callsign: string, start_ms: number, end_ms: number, deadline_ms: number, stage: number, status: 'open' | 'struck', cleared: number) =>
+      tx.insert(operating_sessions).values({ user_id, event_year: cfg.year, station_callsign, start_ms, end_ms, deadline_ms, stage, status, cleared }).run();
     for (const s of ended) {
       const o = matched.get(s);
       const over = old.filter((x) => overlaps(x, s));
@@ -137,13 +125,13 @@ export function syncSessions(ctx: Ctx, userId?: number) {
         const stage = Math.max(o.stage, ...over.map((x) => x.stage));
         const deadline = o.status === 'open' && stage < 3 ? Math.max(o.deadline_ms, s.end + DEADLINE_MS) : o.deadline_ms;
         if (o.start_ms !== s.start || o.end_ms !== s.end || o.stage !== stage || o.deadline_ms !== deadline || o.station_callsign !== s.station)
-          db.prepare('UPDATE operating_sessions SET start_ms = ?, end_ms = ?, stage = ?, deadline_ms = ?, station_callsign = ? WHERE id = ?').run(s.start, s.end, stage, deadline, s.station, o.id);
+          tx.update(operating_sessions).set({ start_ms: s.start, end_ms: s.end, stage, deadline_ms: deadline, station_callsign: s.station }).where(eq(operating_sessions.id, o.id)).run();
       } else if (over.length) {
         // the other half of a split: neutral (a cleared strike counts for nothing and resets nothing)
-        insert.run(s.userId, cfg.year, s.station, s.start, s.end, over[0].deadline_ms, 3, 'struck', 1);
-      } else insert.run(s.userId, cfg.year, s.station, s.start, s.end, s.end + DEADLINE_MS, 0, 'open', 0);
+        insert(s.userId, s.station, s.start, s.end, over[0].deadline_ms, 3, 'struck', 1);
+      } else insert(s.userId, s.station, s.start, s.end, s.end + DEADLINE_MS, 0, 'open', 0);
     }
-    const del = db.prepare('DELETE FROM operating_sessions WHERE id = ?');
+    const del = (id: number) => tx.delete(operating_sessions).where(eq(operating_sessions.id, id)).run();
     for (const o of old) {
       if (claimed.has(o.id)) continue;
       const live = merged.filter((s) => overlaps(o, s));
@@ -152,9 +140,9 @@ export function syncSessions(ctx: Ctx, userId?: number) {
       // future (not ended yet) is left alone until it ends
       if (stillBooked && ((o.status === 'struck' && !o.cleared) || live.some((s) => !ended.includes(s)))) continue;
       if (stillBooked && o.status === 'struck') continue; // neutral row of a split: keep, it blocks duplicates
-      del.run(o.id);
+      del(o.id);
     }
-  })();
+  });
 }
 
 /**
@@ -164,20 +152,35 @@ export function syncSessions(ctx: Ctx, userId?: number) {
 function hasLog(ctx: Ctx, s: SessionRow): boolean {
   const before = s.stage >= 3 ? new Date(s.deadline_ms).toISOString() : '9999';
   return !!ctx.db
-    .prepare('SELECT 1 FROM log_receipts WHERE user_id = ? AND station_callsign = ? AND created_at >= ? AND created_at < ?')
-    .get(s.user_id, s.station_callsign, new Date(s.start_ms).toISOString(), before);
+    .select({ one: sql`1` })
+    .from(log_receipts)
+    .where(
+      and(
+        eq(log_receipts.user_id, s.user_id),
+        eq(log_receipts.station_callsign, s.station_callsign),
+        gte(log_receipts.created_at, new Date(s.start_ms).toISOString()),
+        lt(log_receipts.created_at, before),
+      ),
+    )
+    .get();
 }
-const setSatisfied = (ctx: Ctx, id: number) => ctx.db.prepare("UPDATE operating_sessions SET status = 'satisfied' WHERE id = ? AND status = 'open'").run(id);
+const setSatisfied = (ctx: Ctx, id: number) =>
+  ctx.db.update(operating_sessions).set({ status: 'satisfied' }).where(and(eq(operating_sessions.id, id), eq(operating_sessions.status, 'open'))).run();
 
 /** Mark every open session that a log covers (called right after an upload and before showing the status). */
 export function settleLogs(ctx: Ctx, userId: number) {
   syncSessions(ctx, userId);
-  const open = ctx.db.prepare("SELECT * FROM operating_sessions WHERE user_id = ? AND status = 'open'").all(userId) as SessionRow[];
+  const open = ctx.db.select().from(operating_sessions).where(and(eq(operating_sessions.user_id, userId), eq(operating_sessions.status, 'open'))).all();
   for (const s of open) if (hasLog(ctx, s)) setSatisfied(ctx, s.id);
 }
 
 const resolved = (ctx: Ctx, userId: number) =>
-  ctx.db.prepare('SELECT * FROM operating_sessions WHERE user_id = ? AND event_year = ? ORDER BY end_ms, id').all(userId, ctx.cfg.year) as SessionRow[];
+  ctx.db
+    .select()
+    .from(operating_sessions)
+    .where(and(eq(operating_sessions.user_id, userId), eq(operating_sessions.event_year, ctx.cfg.year)))
+    .orderBy(asc(operating_sessions.end_ms), asc(operating_sessions.id))
+    .all();
 
 /** Current missed deadlines in a row (as shown to the user and the admin). */
 export function strikeCount(ctx: Ctx, userId: number): number {
@@ -205,22 +208,23 @@ const url = (ctx: Ctx, path: string) => `${ctx.publicUrl.replace(/\/+$/, '')}${p
 function ban(ctx: Ctx, u: UserRow) {
   const { db } = ctx;
   const nowIso = new Date(ctx.now()).toISOString().replace('.000Z', 'Z');
-  const rows = db.transaction(() => {
-    db.prepare('UPDATE users SET banned = 1 WHERE id = ?').run(u.id);
-    db.prepare('DELETE FROM trusted_devices WHERE user_id = ?').run(u.id);
+  const rows = db.transaction((tx) => {
+    tx.update(users).set({ banned: 1 }).where(eq(users.id, u.id)).run();
+    tx.delete(trusted_devices).where(eq(trusted_devices.user_id, u.id)).run();
     // blocks that have not started yet are freed for others
-    const future = db
-      .prepare('SELECT id, station_callsign, slot_start_utc AS slot FROM bookings WHERE user_id = ? AND event_year = ? AND slot_start_utc >= ?')
-      .all(u.id, ctx.cfg.year, nowIso) as { id: number; station_callsign: string; slot: string }[];
-    const del = db.prepare('DELETE FROM bookings WHERE id = ?');
-    for (const r of future) del.run(r.id);
+    const future = tx
+      .select({ id: bookings.id, station_callsign: bookings.station_callsign, slot: bookings.slot_start_utc })
+      .from(bookings)
+      .where(and(eq(bookings.user_id, u.id), eq(bookings.event_year, ctx.cfg.year), gte(bookings.slot_start_utc, nowIso)))
+      .all();
+    for (let i = 0; i < future.length; i += 500) tx.delete(bookings).where(inArray(bookings.id, future.slice(i, i + 500).map((r) => r.id))).run();
     return future;
-  })();
+  });
   const cancelledBlocks = new Set(rows.map((r) => `${r.station_callsign}|${r.slot}`)).size;
   if (rows.length) ctx.hub.broadcast({ type: 'booking.deleted', ids: rows.map((r) => r.id), stations: [...new Set(rows.map((r) => r.station_callsign))] });
   if (u.email) ctx.mailer.enqueue(banEmail(u.email, { callsign: u.callsign, firstName: u.first_name }, url(ctx, '/send-log'), asLang(u.lang), ctx.publicUrl, cancelledBlocks));
   if (ctx.adminEmail) {
-    const admin = db.prepare("SELECT lang FROM users WHERE callsign = 'admin'").get() as { lang: string } | undefined;
+    const admin = db.select({ lang: users.lang }).from(users).where(eq(users.callsign, 'admin')).get();
     ctx.mailer.enqueue(banAdminEmail(ctx.adminEmail, u.callsign, cancelledBlocks, url(ctx, '/admin'), asLang(admin?.lang), ctx.publicUrl));
   }
 }
@@ -228,8 +232,18 @@ function ban(ctx: Ctx, u: UserRow) {
 /** Bands and modes booked inside a session (config order), for the log mails. Empty when the bookings are gone. */
 export function sessionTags(ctx: Ctx, userId: number, station: string, startMs: number, endMs: number): { bands: string[]; modes: string[]; pairs: { band: string; mode: string }[] } {
   const rows = ctx.db
-    .prepare('SELECT DISTINCT band, mode FROM bookings WHERE event_year = ? AND user_id = ? AND station_callsign = ? AND slot_start_utc >= ? AND slot_start_utc < ?')
-    .all(ctx.cfg.year, userId, station, new Date(startMs).toISOString().replace('.000Z', 'Z'), new Date(endMs).toISOString().replace('.000Z', 'Z')) as { band: string; mode: string }[];
+    .selectDistinct({ band: bookings.band, mode: bookings.mode })
+    .from(bookings)
+    .where(
+      and(
+        eq(bookings.event_year, ctx.cfg.year),
+        eq(bookings.user_id, userId),
+        eq(bookings.station_callsign, station),
+        gte(bookings.slot_start_utc, new Date(startMs).toISOString().replace('.000Z', 'Z')),
+        lt(bookings.slot_start_utc, new Date(endMs).toISOString().replace('.000Z', 'Z')),
+      ),
+    )
+    .all();
   const order = (list: string[], all: string[]) => [...new Set(list)].sort((a, b) => (all.indexOf(a) + 1 || 999) - (all.indexOf(b) + 1 || 999));
   const pairs = rows.sort((a, b) => (ctx.cfg.bands.indexOf(a.band) - ctx.cfg.bands.indexOf(b.band)) || (ctx.cfg.modes.indexOf(a.mode) - ctx.cfg.modes.indexOf(b.mode)));
   return { bands: order(rows.map((r) => r.band), ctx.cfg.bands), modes: order(rows.map((r) => r.mode), ctx.cfg.modes), pairs };
@@ -246,12 +260,11 @@ async function sendStartReminders(ctx: Ctx) {
   const { db, cfg } = ctx;
   const blocks = () =>
     db
-      .prepare(
-        `SELECT user_id, station_callsign AS station, slot_start_utc AS slot, band, mode, created_at, by_admin FROM bookings
-         WHERE event_year = ? AND user_id IN (SELECT id FROM users WHERE role <> 'admin' AND banned = 0)
-         ORDER BY user_id, station_callsign, slot_start_utc`,
-      )
-      .all(cfg.year) as { user_id: number; station: string; slot: string; band: string; mode: string; created_at: string; by_admin: number }[];
+      .select({ user_id: bookings.user_id, station: bookings.station_callsign, slot: bookings.slot_start_utc, band: bookings.band, mode: bookings.mode, created_at: bookings.created_at, by_admin: bookings.by_admin })
+      .from(bookings)
+      .where(and(eq(bookings.event_year, cfg.year), inArray(bookings.user_id, db.select({ id: users.id }).from(users).where(and(ne(users.role, 'admin'), eq(users.banned, 0))))))
+      .orderBy(asc(bookings.user_id), asc(bookings.station_callsign), asc(bookings.slot_start_utc))
+      .all();
   const sessions = () => {
     const out: { userId: number; station: string; start: number; end: number; bands: Set<string>; modes: Set<string>; pairs: { band: string; mode: string }[]; bookedAt: number; byAdmin: boolean }[] = [];
     for (const b of blocks()) {
@@ -276,19 +289,19 @@ async function sendStartReminders(ctx: Ctx) {
   const all = sessions();
   // forget announcements of sessions that were cancelled or moved before they began
   const keys = new Set(all.map((s) => `${s.userId}|${s.station}|${s.start}`));
-  const sent = db.prepare('SELECT user_id, station_callsign AS station, start_ms FROM start_reminders WHERE start_ms > ?').all(ctx.now()) as { user_id: number; station: string; start_ms: number }[];
+  const sent = db.select().from(start_reminders).where(gt(start_reminders.start_ms, ctx.now())).all();
   for (const r of sent)
-    if (!keys.has(`${r.user_id}|${r.station}|${r.start_ms}`))
-      db.prepare('DELETE FROM start_reminders WHERE user_id = ? AND station_callsign = ? AND start_ms = ?').run(r.user_id, r.station, r.start_ms);
+    if (!keys.has(`${r.user_id}|${r.station_callsign}|${r.start_ms}`))
+      db.delete(start_reminders).where(reminderKey(r.user_id, r.station_callsign, r.start_ms)).run();
 
   const due = all.filter((s) => s.start > ctx.now() && s.start - ctx.now() <= START_NOTICE_MS);
   for (const s of due) {
     if (s.start <= ctx.now()) continue; // started while an earlier mail was being sent
     if (!s.byAdmin && s.bookedAt > s.start - START_NOTICE_MS) continue;
-    if (db.prepare('SELECT 1 FROM start_reminders WHERE user_id = ? AND station_callsign = ? AND start_ms = ?').get(s.userId, s.station, s.start)) continue;
+    if (db.select({ one: sql`1` }).from(start_reminders).where(reminderKey(s.userId, s.station, s.start)).get()) continue;
     // still booked? (it may have been cancelled during an earlier send)
     if (!sessions().some((x) => x.userId === s.userId && x.station === s.station && x.start === s.start)) continue;
-    const u = db.prepare('SELECT * FROM users WHERE id = ?').get(s.userId) as UserRow | undefined;
+    const u = db.select().from(users).where(eq(users.id, s.userId)).get();
     if (!u || !u.email || (!u.email_verified && !u.legacy)) continue;
     const mail = startReminderEmail(
       u.email,
@@ -298,9 +311,12 @@ async function sendStartReminders(ctx: Ctx) {
       ctx.publicUrl,
     );
     if (await ctx.mailer.send(mail))
-      db.prepare('INSERT OR IGNORE INTO start_reminders(user_id, station_callsign, start_ms) VALUES (?,?,?)').run(s.userId, s.station, s.start);
+      db.insert(start_reminders).values({ user_id: s.userId, station_callsign: s.station, start_ms: s.start }).onConflictDoNothing().run();
   }
 }
+
+const reminderKey = (userId: number, station: string, startMs: number) =>
+  and(eq(start_reminders.user_id, userId), eq(start_reminders.station_callsign, station), eq(start_reminders.start_ms, startMs));
 
 const running = new WeakSet<Ctx>();
 
@@ -313,19 +329,21 @@ export async function runReminders(ctx: Ctx): Promise<void> {
     releaseOldBans(ctx);
     await sendStartReminders(ctx);
     syncSessions(ctx);
-    const userById = db.prepare('SELECT * FROM users WHERE id = ?');
     const open = db
-      .prepare("SELECT * FROM operating_sessions WHERE status = 'open' AND event_year = ? ORDER BY end_ms, id")
-      .all(ctx.cfg.year) as SessionRow[];
+      .select()
+      .from(operating_sessions)
+      .where(and(eq(operating_sessions.status, 'open'), eq(operating_sessions.event_year, ctx.cfg.year)))
+      .orderBy(asc(operating_sessions.end_ms), asc(operating_sessions.id))
+      .all();
     for (const row of open) {
       // re-read: things may have changed while an earlier mail was being sent
-      const s = db.prepare("SELECT * FROM operating_sessions WHERE id = ? AND status = 'open'").get(row.id) as SessionRow | undefined;
+      const s = db.select().from(operating_sessions).where(and(eq(operating_sessions.id, row.id), eq(operating_sessions.status, 'open'))).get();
       if (!s) continue;
       if (hasLog(ctx, s)) {
         setSatisfied(ctx, s.id);
         continue;
       }
-      const u = userById.get(s.user_id) as UserRow | undefined;
+      const u = db.select().from(users).where(eq(users.id, s.user_id)).get();
       if (!u || !u.email || (!u.email_verified && !u.legacy)) continue; // cannot be reminded, so never struck
       const now = ctx.now();
       const due = REMIND_AT_H.filter((h) => now - s.end_ms >= h * HOUR).length;
@@ -346,15 +364,27 @@ export async function runReminders(ctx: Ctx): Promise<void> {
         );
         // recorded only after the mail server accepted it; otherwise it is retried on the next pass
         if (await ctx.mailer.send(mail))
-          db.prepare("UPDATE operating_sessions SET stage = ?, deadline_ms = ? WHERE id = ? AND status = 'open' AND end_ms = ?").run(due, deadlineMs, s.id, s.end_ms);
+          db.update(operating_sessions).set({ stage: due, deadline_ms: deadlineMs }).where(and(eq(operating_sessions.id, s.id), eq(operating_sessions.status, 'open'), eq(operating_sessions.end_ms, s.end_ms))).run();
       } else if (s.stage >= 3 && now >= s.deadline_ms) {
-        db.prepare("UPDATE operating_sessions SET status = 'struck' WHERE id = ?").run(s.id);
+        db.update(operating_sessions).set({ status: 'struck' }).where(eq(operating_sessions.id, s.id)).run();
         ctx.mailer.enqueue(strikeEmail(u.email, { ...session, strikes: strikeCount(ctx, u.id) }, url(ctx, '/send-log'), asLang(u.lang), ctx.publicUrl));
       }
     }
     const candidates = db
-      .prepare("SELECT * FROM users WHERE banned = 0 AND role <> 'admin' AND id IN (SELECT user_id FROM operating_sessions WHERE status = 'struck' AND cleared = 0 AND event_year = ?)")
-      .all(ctx.cfg.year) as UserRow[];
+      .select()
+      .from(users)
+      .where(
+        and(
+          eq(users.banned, 0),
+          ne(users.role, 'admin'),
+          inArray(
+            users.id,
+            db.select({ id: operating_sessions.user_id }).from(operating_sessions)
+              .where(and(eq(operating_sessions.status, 'struck'), eq(operating_sessions.cleared, 0), eq(operating_sessions.event_year, ctx.cfg.year))),
+          ),
+        ),
+      )
+      .all();
     for (const u of candidates) if (deservesBan(ctx, u.id)) ban(ctx, u);
   } finally {
     running.delete(ctx);

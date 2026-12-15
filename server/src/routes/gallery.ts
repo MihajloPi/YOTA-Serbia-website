@@ -5,7 +5,9 @@ import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
+import { desc, eq, or, sql } from 'drizzle-orm';
 import { type Ctx, requireAdmin } from '../ctx';
+import { gallery } from '../schema';
 import { cleanText } from '../auth';
 import { refuseOversize } from '../uploads';
 
@@ -47,17 +49,7 @@ async function processImage(input: Buffer, kind: Kind) {
   return { full: full.data, width: full.info.width, height: full.info.height, thumb };
 }
 
-interface Row {
-  id: number;
-  file: string;
-  thumb: string;
-  width: number;
-  height: number;
-  sender: string;
-  card_date: string;
-  note: string;
-  created_at: string;
-}
+type Row = typeof gallery.$inferSelect;
 const publicImage = (r: Row) => ({
   id: r.id,
   url: `/api/gallery/files/${r.file}`,
@@ -71,19 +63,19 @@ const publicImage = (r: Row) => ({
 
 export function galleryRoutes(app: FastifyInstance, ctx: Ctx) {
   const { db } = ctx;
-  const byId = (id: unknown) => db.prepare('SELECT * FROM gallery WHERE id = ?').get(Number(id) || 0) as Row | undefined;
+  const byId = (id: unknown): Row | undefined => db.select().from(gallery).where(eq(gallery.id, Number(id) || 0)).get();
 
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
 
   app.get('/api/gallery', async () => ({
-    images: (db.prepare('SELECT * FROM gallery ORDER BY id DESC').all() as Row[]).map(publicImage),
+    images: db.select().from(gallery).orderBy(desc(gallery.id)).all().map(publicImage),
   }));
 
   app.get('/api/gallery/files/:name', async (req, reply) => {
     const name = (req.params as { name: string }).name;
     const m = FILE_RE.exec(name);
     const path = join(ctx.galleryDir, name);
-    const known = m && db.prepare('SELECT 1 FROM gallery WHERE file = ? OR thumb = ?').get(name, name);
+    const known = m && db.select({ one: sql`1` }).from(gallery).where(or(eq(gallery.file, name), eq(gallery.thumb, name))).get();
     if (!m || !known || !existsSync(path)) return reply.code(404).send({ error: 'not_found', message: 'Not found.' });
     return reply
       .header('Content-Type', TYPES[m[2]])
@@ -121,9 +113,7 @@ export function galleryRoutes(app: FastifyInstance, ctx: Ctx) {
       await mkdir(ctx.galleryDir, { recursive: true });
       await writeFile(join(ctx.galleryDir, file), img.full);
       await writeFile(join(ctx.galleryDir, thumb), img.thumb);
-      const id = db
-        .prepare('INSERT INTO gallery(file, thumb, width, height, created_at) VALUES (?,?,?,?,?)')
-        .run(file, thumb, img.width, img.height, new Date(ctx.now()).toISOString()).lastInsertRowid;
+      const id = db.insert(gallery).values({ file, thumb, width: img.width, height: img.height, created_at: new Date(ctx.now()).toISOString() }).run().lastInsertRowid;
       return reply.code(201).send({ image: publicImage(byId(id)!) });
     },
   );
@@ -140,7 +130,7 @@ export function galleryRoutes(app: FastifyInstance, ctx: Ctx) {
     const realDay = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
     if (sender === null || note === null || typeof date !== 'string' || (date !== '' && !realDay(date)))
       return reply.code(400).send({ error: 'invalid_caption', message: 'Caption: sender up to 20 characters, note up to 200, date YYYY-MM-DD.' });
-    db.prepare('UPDATE gallery SET sender = ?, card_date = ?, note = ? WHERE id = ?').run(sender, date, note, row.id);
+    db.update(gallery).set({ sender, card_date: date, note }).where(eq(gallery.id, row.id)).run();
     return { image: publicImage(byId(row.id)!) };
   });
 
@@ -148,7 +138,7 @@ export function galleryRoutes(app: FastifyInstance, ctx: Ctx) {
     if (!requireAdmin(ctx, req, reply)) return reply;
     const row = byId((req.params as { id: string }).id);
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Image not found.' });
-    db.prepare('DELETE FROM gallery WHERE id = ?').run(row.id);
+    db.delete(gallery).where(eq(gallery.id, row.id)).run();
     await Promise.all([row.file, row.thumb].map((f) => rm(join(ctx.galleryDir, f), { force: true })));
     return { ok: true };
   });

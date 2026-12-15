@@ -119,7 +119,7 @@ describe('registration + email verification', () => {
   });
   it('code is stored hashed and is a 6-digit zero-padded CSPRNG number', async () => {
     await registerRaw('YU1ABC');
-    const row = ctx.db.prepare('SELECT code_hash FROM email_codes').get() as { code_hash: string };
+    const row = ctx.db.$client.prepare('SELECT code_hash FROM email_codes').get() as { code_hash: string };
     expect(row.code_hash).toMatch(/^[0-9a-f]{64}$/);
     expect(row.code_hash).not.toContain(lastCode(emailOf('YU1ABC')));
   });
@@ -185,7 +185,7 @@ describe('registration + email verification', () => {
     for (const email of ['nope', 'a@b', 'a b@c.de', 'x@y.z\nBcc: evil@e.com', 7])
       expect((await post('/api/auth/register', { ...NAMES, callsign: 'YU1ABC', password: PW, email })).json().error, String(email)).toBe('invalid_email');
     expect((await registerRaw('YU1ABC', { email: '  Mixed.Case@Example.ORG ' })).statusCode).toBe(201);
-    expect(ctx.db.prepare('SELECT email FROM users').get()).toEqual({ email: 'mixed.case@example.org' });
+    expect(ctx.db.$client.prepare('SELECT email FROM users').get()).toEqual({ email: 'mixed.case@example.org' });
     await post('/api/auth/verify', { callsign: 'YU1ABC', code: lastCode('mixed.case@example.org') });
     const dup = await registerRaw('YU1DEF', { email: 'MIXED.case@example.org' });
     expect(dup.statusCode).toBe(409);
@@ -196,7 +196,7 @@ describe('registration + email verification', () => {
     const botCode = lastCode('bot@example.org');
     const r = await registerRaw('YU1ABC', { email: 'real@example.org' });
     expect(r.statusCode).toBe(201);
-    expect(ctx.db.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 1 });
+    expect(ctx.db.$client.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 1 });
     expect((await post('/api/auth/verify', { callsign: 'YU1ABC', code: botCode })).statusCode).toBe(400);
     expect((await post('/api/auth/login', { callsign: 'YU1ABC', password: 'bots-password-1' })).statusCode).toBe(401);
     expect((await post('/api/auth/verify', { callsign: 'YU1ABC', code: lastCode('real@example.org') })).statusCode).toBe(200);
@@ -205,15 +205,15 @@ describe('registration + email verification', () => {
   it('a pending registration holding an email does not block the real owner of that email', async () => {
     await registerRaw('YU1AAA', { email: 'victim@example.org' });
     expect((await registerRaw('YU1BBB', { email: 'victim@example.org' })).statusCode).toBe(201);
-    expect(ctx.db.prepare('SELECT callsign FROM users').all()).toEqual([{ callsign: 'YU1BBB' }]);
+    expect(ctx.db.$client.prepare('SELECT callsign FROM users').all()).toEqual([{ callsign: 'YU1BBB' }]);
   });
   it('a verified account cannot be re-claimed', async () => {
     await signup('YU1ABC');
-    const before = ctx.db.prepare('SELECT password_hash, email FROM users').get();
+    const before = ctx.db.$client.prepare('SELECT password_hash, email FROM users').get();
     const r = await registerRaw('YU1ABC', { email: 'thief@example.org', password: 'thief-password-1' });
     expect(r.statusCode).toBe(409);
     expect(r.json().error).toBe('callsign_taken');
-    expect(ctx.db.prepare('SELECT password_hash, email FROM users').get()).toEqual(before);
+    expect(ctx.db.$client.prepare('SELECT password_hash, email FROM users').get()).toEqual(before);
     expect((await post('/api/auth/verify', { callsign: 'YU1ABC', code: '000000' })).statusCode).toBe(400);
     expect((await post('/api/auth/login', { callsign: 'YU1ABC', password: PW })).statusCode).toBe(200);
   });
@@ -222,7 +222,7 @@ describe('registration + email verification', () => {
     await signup('YU1KEEP');
     clock += 24 * 3600_000 + 1000;
     await registerRaw('YU1NEW');
-    const names = (ctx.db.prepare('SELECT callsign FROM users ORDER BY id').all() as { callsign: string }[]).map((u) => u.callsign);
+    const names = (ctx.db.$client.prepare('SELECT callsign FROM users ORDER BY id').all() as { callsign: string }[]).map((u) => u.callsign);
     expect(names).toEqual(['YU1KEEP', 'YU1NEW']);
   });
   it('per-IP and per-address limits stop the form from spamming inboxes', async () => {
@@ -250,7 +250,7 @@ describe('callsign restriction over the API', () => {
       expect(r.json().message).toMatch(/YT or YU/);
       expect((await post('/api/auth/login', { callsign: cs, password: PW })).statusCode, cs).toBe(400);
     }
-    expect(ctx.db.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 0 });
+    expect(ctx.db.$client.prepare('SELECT COUNT(*) c FROM users').get()).toEqual({ c: 0 });
     expect(ctx.mailer.outbox).toHaveLength(0);
   });
   it('accepts case/space variants of valid callsigns', async () => {
@@ -308,7 +308,7 @@ describe('forgot / reset password', () => {
     const mail = mails(undefined, 'reset')[0];
     expect(mail.text).toContain('/reset-password?token=');
     const token = mail.secret!;
-    expect(ctx.db.prepare("SELECT code_hash FROM email_codes WHERE purpose='reset'").get()).not.toEqual({ code_hash: token });
+    expect(ctx.db.$client.prepare("SELECT code_hash FROM email_codes WHERE purpose='reset'").get()).not.toEqual({ code_hash: token });
     expect((await post('/api/auth/reset', { token, password: 'password123' })).json().error).toBe('password_common');
     const ok = await post('/api/auth/reset', { token, password: 'brand-new-pass-1' });
     expect(ok.statusCode).toBe(200);
@@ -542,7 +542,7 @@ describe('legacy accounts (migration)', () => {
     expect((await r.app.inject({ method: 'POST', url: '/api/me/name', payload: NAMES, headers: { cookie } })).statusCode).toBe(200);
     expect((await r.app.inject({ method: 'POST', url: '/api/bookings', headers: { cookie }, payload: slot })).statusCode).toBe(201);
     // duplicate legacy emails were de-duplicated by the migration (later one cleared)
-    expect(r.db.prepare('SELECT callsign, email FROM users WHERE callsign LIKE ? ORDER BY id').all('YU1MAI%')).toEqual([
+    expect(r.db.$client.prepare('SELECT callsign, email FROM users WHERE callsign LIKE ? ORDER BY id').all('YU1MAI%')).toEqual([
       { callsign: 'YU1MAIL', email: 'dup@example.org' }, { callsign: 'YU1MAI2', email: null },
     ]);
     // legacy users can cancel while unverified, appear in admin lists
@@ -632,7 +632,7 @@ describe('yearly rotation', () => {
       config: { ...config, year: 2027, callsigns: ['YT27YOTA'] }, dbPath: ':memory:', now: () => NOW, webRoot: null,
     });
     expect((await app2.inject({ url: '/api/bookings' })).json().bookings).toHaveLength(0);
-    expect(db.prepare('SELECT COUNT(*) c FROM bookings').get()).toEqual({ c: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) c FROM bookings').get()).toEqual({ c: 0 });
     await app2.close();
   });
 });

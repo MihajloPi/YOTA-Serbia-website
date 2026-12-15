@@ -2,7 +2,7 @@
 
 One Node.js process serves the API, the WebSocket and the built front end. Data is in SQLite plus two folders for files.
 
-- **Server:** Fastify 5, TypeScript run with `tsx`, better-sqlite3, nodemailer, sharp
+- **Server:** Fastify 5, TypeScript run with `tsx`, better-sqlite3 with Drizzle ORM (typed queries; schema.ts only describes the tables), nodemailer, sharp
 - **Front end:** React 19, Vite, plain CSS with design tokens
 - **Deployment:** Docker with Caddy, or systemd behind a reverse proxy
 

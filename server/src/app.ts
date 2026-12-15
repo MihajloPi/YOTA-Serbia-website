@@ -225,7 +225,7 @@ export async function buildApp(opts: AppOptions): Promise<{ app: FastifyInstance
     clearInterval(ping);
     clearInterval(purge);
     hub.closeAll();
-    db.close();
+    db.$client.close();
   });
 
   const webRoot = opts.webRoot === undefined ? join(process.cwd(), 'web', 'dist') : opts.webRoot;

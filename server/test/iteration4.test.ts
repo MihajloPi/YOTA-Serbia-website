@@ -69,7 +69,7 @@ const book = (cookie: string, startH: number, modes: string[] | string, o: { sta
     station: o.station ?? 'YT26YOTA', band: o.band ?? '20m', ...(Array.isArray(modes) ? { modes } : { mode: modes }),
     start: iso(START + startH * H), end: iso(START + (startH + (o.hours ?? 1)) * H),
   }, cookie);
-const rowCount = () => (db.prepare('SELECT COUNT(*) AS n FROM bookings').get() as { n: number }).n;
+const rowCount = () => (db.$client.prepare('SELECT COUNT(*) AS n FROM bookings').get() as { n: number }).n;
 const tickAt = async (ms: number) => {
   clock = ms;
   await runReminders(ctx);
@@ -159,8 +159,8 @@ describe('several modes per booking', () => {
     for (const m of ['SSB', 'CW', 'FT8']) expect(start[0].text).toContain(m);
     expect(start[0].text).toMatch(/Modes: SSB, CW, FT8/);
     await tickAt(START + 42.1 * H);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM operating_sessions').get()).toEqual({ n: 1 });
-    expect(db.prepare('SELECT start_ms, end_ms FROM operating_sessions').get()).toEqual({ start_ms: START + 40 * H, end_ms: START + 42 * H });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM operating_sessions').get()).toEqual({ n: 1 });
+    expect(db.$client.prepare('SELECT start_ms, end_ms FROM operating_sessions').get()).toEqual({ start_ms: START + 40 * H, end_ms: START + 42 * H });
   });
 });
 
@@ -185,7 +185,7 @@ describe('login security code', () => {
     expect(m[0].text).toContain('változtasd meg azonnal');
     expect(m[0].text).toContain(`${SITE}/login?forgot=1`);
     expect(m[0].text).toContain('automatikusan generálta');
-    const row = db.prepare('SELECT * FROM login_challenges WHERE user_id = ?').get(id) as { code_hash: string; token_hash: string; binder_hash: string };
+    const row = db.$client.prepare('SELECT * FROM login_challenges WHERE user_id = ?').get(id) as { code_hash: string; token_hash: string; binder_hash: string };
     expect(JSON.stringify(row)).not.toContain(m[0].secret!);
     expect(JSON.stringify(row)).not.toContain(r.json().challenge);
     expect(JSON.stringify(row)).not.toContain(lc.value);
@@ -198,7 +198,7 @@ describe('login security code', () => {
     expect([a.statusCode, b.statusCode]).toEqual([401, 401]);
     expect(a.json()).toEqual(b.json());
     expect(ctx.mailer.outbox.length).toBe(before);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get()).toEqual({ n: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM login_challenges').get()).toEqual({ n: 0 });
   });
   it('the right code issues the session once; a replay or a parallel try fails', async () => {
     await signup('YU1AAA');
@@ -211,7 +211,7 @@ describe('login security code', () => {
     const lost = x.statusCode === 200 ? y : x;
     expect(lost.json().error).toBe('invalid_challenge');
     expect((await app.inject({ url: '/api/me', headers: { cookie: sid(ok)! } })).json().user.callsign).toBe('YU1AAA');
-    expect(db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get()).toEqual({ n: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM login_challenges').get()).toEqual({ n: 0 });
     const replay = await verify(r.json().challenge, code, binder);
     expect(replay.json().error).toBe('invalid_challenge');
     expect(sid(replay)).toBeNull();
@@ -233,7 +233,7 @@ describe('login security code', () => {
       expect([r.statusCode, r.json().error]).toEqual([400, challenge === 'x'.repeat(43) ? 'invalid_challenge' : 'code_replaced']);
     }
     // none of that touched the attempt counter
-    expect(db.prepare('SELECT attempts FROM login_challenges ORDER BY id').all()).toEqual([{ attempts: 0 }, { attempts: 0 }]);
+    expect(db.$client.prepare('SELECT attempts FROM login_challenges ORDER BY id').all()).toEqual([{ attempts: 0 }, { attempts: 0 }]);
     expect((await verify(mine.json().challenge, code, binderOf(mine))).statusCode).toBe(200);
   });
   it('5 wrong attempts lock the code; the right one no longer works; a new login starts fresh', async () => {
@@ -300,9 +300,9 @@ describe('login security code', () => {
     expect((await verify(r.json().challenge, m[0].secret!, binderOf(r))).json().user).toMatchObject({ callsign: 'admin', role: 'admin' });
   });
   it('legacy accounts without a verified email keep the password-only login', async () => {
-    const hash = db.prepare('SELECT password_hash FROM users LIMIT 1').get();
+    const hash = db.$client.prepare('SELECT password_hash FROM users LIMIT 1').get();
     void hash;
-    db.prepare("INSERT INTO users(callsign, password_hash, email, role, created_at, email_verified, legacy) VALUES ('YU1OLD', ?, NULL, 'user', ?, 0, 1)").run(
+    db.$client.prepare("INSERT INTO users(callsign, password_hash, email, role, created_at, email_verified, legacy) VALUES ('YU1OLD', ?, NULL, 'user', ?, 0, 1)").run(
       (await import('../src/auth')).hashPassword(PW), new Date(START).toISOString(),
     );
     const r = await login('YU1OLD');
@@ -380,7 +380,7 @@ describe('session sync is fair to past sessions the admin edits', () => {
     expect(created.statusCode, created.body).toBe(201);
     return { u, adm, ids: created.json().bookings.map((b: { id: number }) => b.id) as number[] };
   }
-  const sessions = () => db.prepare('SELECT stage, status, cleared, start_ms, end_ms FROM operating_sessions ORDER BY id').all() as { stage: number; status: string; cleared: number; start_ms: number; end_ms: number }[];
+  const sessions = () => db.$client.prepare('SELECT stage, status, cleared, start_ms, end_ms FROM operating_sessions ORDER BY id').all() as { stage: number; status: string; cleared: number; start_ms: number; end_ms: number }[];
   const end = START + 11.5 * H;
 
   it('trimming the end of a session that already got its final reminder changes nothing and sends nothing', async () => {
@@ -388,7 +388,7 @@ describe('session sync is fair to past sessions the admin edits', () => {
     for (const h of [24, 36, 47]) await tickAt(end + h * H);
     const sent = mails('reminder').length;
     expect(sent).toBe(3);
-    const rows = db.prepare('SELECT id, slot_start_utc FROM bookings ORDER BY slot_start_utc').all() as { id: number; slot_start_utc: string }[];
+    const rows = db.$client.prepare('SELECT id, slot_start_utc FROM bookings ORDER BY slot_start_utc').all() as { id: number; slot_start_utc: string }[];
     const trimmed = await post('/api/bookings/cancel', { ids: [rows[2].id] }, adm.cookie);
     expect(trimmed.statusCode).toBe(200);
     await tickAt(end + 47.5 * H);
@@ -405,7 +405,7 @@ describe('session sync is fair to past sessions the admin edits', () => {
     expect(sessions()).toMatchObject([{ status: 'struck', cleared: 0 }]);
     const strikes = async () => (await app.inject({ url: '/api/my/log-status', headers: { cookie: u.cookie } })).json().strikes;
     expect(await strikes()).toBe(1);
-    const rows = db.prepare('SELECT id FROM bookings ORDER BY slot_start_utc').all() as { id: number }[];
+    const rows = db.$client.prepare('SELECT id FROM bookings ORDER BY slot_start_utc').all() as { id: number }[];
     await post('/api/bookings/cancel', { ids: [rows[2].id] }, adm.cookie); // trim the end
     await tickAt(clock + H);
     expect(await strikes()).toBe(1);
@@ -423,7 +423,7 @@ describe('session sync is fair to past sessions the admin edits', () => {
     const { adm } = await pastSession();
     for (const h of [24, 36]) await tickAt(end + h * H);
     expect(mails('reminder')).toHaveLength(2);
-    const rows = db.prepare('SELECT id FROM bookings ORDER BY slot_start_utc').all() as { id: number }[];
+    const rows = db.$client.prepare('SELECT id FROM bookings ORDER BY slot_start_utc').all() as { id: number }[];
     await post('/api/bookings/cancel', { ids: [rows[1].id] }, adm.cookie);
     await tickAt(end + 36.5 * H);
     expect(mails('reminder')).toHaveLength(2);
@@ -500,7 +500,7 @@ describe('QA round 3 server fixes', () => {
     expect((await note('\u{1F384}'.repeat(201))).json().error).toBe('invalid_note');
     expect((await note({ a: 1 })).json().error).toBe('invalid_note');
     expect((await post('/api/admin/bookings', { userId: u.id, station: 'YT26YOTA', band: '20m', mode: 'CW', start: iso(START + 10 * H), end: iso(START + 11 * H), note: 'y'.repeat(201) }, adm.cookie)).json().error).toBe('invalid_note');
-    db.prepare("INSERT INTO gallery(file, thumb, width, height, created_at) VALUES ('a.jpg','a_t.webp',1,1,'2026-12-01T00:00:00Z')").run();
+    db.$client.prepare("INSERT INTO gallery(file, thumb, width, height, created_at) VALUES ('a.jpg','a_t.webp',1,1,'2026-12-01T00:00:00Z')").run();
     const patch = (date: unknown) => app.inject({ method: 'PATCH', url: '/api/admin/gallery/1', headers: { cookie: adm.cookie }, payload: { sender: 'DL1X', note: '', date } });
     for (const bad of ['2026-02-30', '2026-13-01', '2026-00-10', '2026-12-32', '26-12-01', 'yesterday', 5]) expect((await patch(bad)).json().error, String(bad)).toBe('invalid_caption');
     for (const good of ['2026-12-31', '2028-02-29', '']) expect((await patch(good)).statusCode, good).toBe(200);
@@ -552,12 +552,12 @@ describe('QA follow-ups: admin registration, log note, bulk cancel, 30 MB upload
   const regAdmin = (payload: object = { callsign: 'admin', password: 'another-pass-123', lang: 'en' }) => post('/api/auth/register', payload);
   it('once admin is set up, registering "admin" is a plain 409 like any taken callsign and stages nothing', async () => {
     await signup('admin');
-    const before = db.prepare("SELECT password_hash, email_verified, role FROM users WHERE callsign = 'admin'").get();
+    const before = db.$client.prepare("SELECT password_hash, email_verified, role FROM users WHERE callsign = 'admin'").get();
     const sent = ctx.mailer.outbox.length;
     const taken = await regAdmin();
     expect([taken.statusCode, taken.json().error]).toEqual([409, 'callsign_taken']);
     expect(Object.keys(taken.json()).sort()).toEqual(['code', 'error', 'message']);
-    expect(db.prepare("SELECT password_hash, email_verified, role FROM users WHERE callsign = 'admin'").get()).toEqual(before);
+    expect(db.$client.prepare("SELECT password_hash, email_verified, role FROM users WHERE callsign = 'admin'").get()).toEqual(before);
     expect(ctx.mailer.outbox.length).toBe(sent); // no mail at all
     expect(mails('verify', OWNER).length).toBe(1); // only the original setup mail
     // same refusal with or without ADMIN_EMAIL, with a weak password or a client email (nothing is validated first)
@@ -639,7 +639,7 @@ describe('remembered browsers (trusted devices)', () => {
     const td = jar(v, 'yota_td')!;
     expect(td).toMatchObject({ httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 90 * 24 * 3600 });
     expect(td.value.length).toBeGreaterThanOrEqual(40);
-    const row = db.prepare('SELECT * FROM trusted_devices').get() as { token_hash: string; label: string; expires_at: number };
+    const row = db.$client.prepare('SELECT * FROM trusted_devices').get() as { token_hash: string; label: string; expires_at: number };
     expect(JSON.stringify(row)).not.toContain(td.value); // only a hash is stored
     expect(row.expires_at).toBe(clock + 90 * 24 * 3600_000);
     expect(typeof row.label).toBe('string');
@@ -653,7 +653,7 @@ describe('remembered browsers (trusted devices)', () => {
     expect(r.json().needsCode).toBeUndefined();
     expect(sid(r)).not.toBeNull();
     expect(mails('login')).toHaveLength(sent);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get()).toEqual({ n: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM login_challenges').get()).toEqual({ n: 0 });
     const out = await post('/api/auth/logout', {}, sid(r)!);
     expect(out.cookies.some((c) => c.name === 'yota_td')).toBe(false); // logout does not clear it
     expect((await pw('YU1AAA', td)).json().user.callsign).toBe('YU1AAA');
@@ -682,31 +682,31 @@ describe('remembered browsers (trusted devices)', () => {
     const td = async () => jar(await codeLogin('YU1AAA'), 'yota_td')!.value;
     let t = await td();
     expect((await post('/api/me/password', { current: PW, next: 'brand-new-pass-1' }, a.cookie)).statusCode).toBe(200);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
     expect((await pw('YU1AAA', t, 'brand-new-pass-1')).json().needsCode).toBe(true);
     // reset link
     await post('/api/auth/forgot', { identifier: 'YU1AAA' });
     t = await (async () => { const r = await pw('YU1AAA', undefined, 'brand-new-pass-1'); const code = mails('login', emailOf('YU1AAA')).at(-1)!.secret!; const v = await post('/api/auth/login/verify', { challenge: r.json().challenge, code }, `yota_lc=${jar(r, 'yota_lc')!.value}`); return jar(v, 'yota_td')!.value; })();
     const token = mails('reset', emailOf('YU1AAA')).at(-1)!.secret!;
     expect((await post('/api/auth/reset', { token, password: 'another-pass-123' })).statusCode).toBe(200);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
     // admin reset
     const r2 = await pw('YU1AAA', undefined, 'another-pass-123');
     const v2 = await post('/api/auth/login/verify', { challenge: r2.json().challenge, code: mails('login', emailOf('YU1AAA')).at(-1)!.secret! }, `yota_lc=${jar(r2, 'yota_lc')!.value}`);
     expect(jar(v2, 'yota_td')).toBeDefined();
-    const id = (db.prepare("SELECT id FROM users WHERE callsign='YU1AAA'").get() as { id: number }).id;
+    const id = (db.$client.prepare("SELECT id FROM users WHERE callsign='YU1AAA'").get() as { id: number }).id;
     expect((await post(`/api/admin/users/${id}/password`, { password: 'admin-set-pass-9' }, adm.cookie)).statusCode).toBe(200);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
     // delete cascades
-    db.prepare('INSERT INTO trusted_devices(user_id, token_hash, created_at, last_used_at, expires_at) VALUES (?,?,?,?,?)').run(id, 'h', 1, 1, clock + 1e9);
+    db.$client.prepare('INSERT INTO trusted_devices(user_id, token_hash, created_at, last_used_at, expires_at) VALUES (?,?,?,?,?)').run(id, 'h', 1, 1, clock + 1e9);
     expect((await app.inject({ method: 'DELETE', url: `/api/admin/users/${id}`, headers: { cookie: adm.cookie } })).statusCode).toBe(200);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
   });
   it('a ban revokes remembered browsers', async () => {
     const a = await signup('YU1AAA');
     await codeLogin('YU1AAA');
     const id = a.id;
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices WHERE user_id = ?').get(id)).toEqual({ n: 2 }); // sign-up verification + the code login
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices WHERE user_id = ?').get(id)).toEqual({ n: 2 }); // sign-up verification + the code login
     const adm = await signup('admin');
     void adm;
     const { ban } = await import('../src/reminders') as unknown as { ban?: unknown };
@@ -714,27 +714,27 @@ describe('remembered browsers (trusted devices)', () => {
     // three missed deadlines in a row ban the user (same path as in reminders.test.ts)
     for (let i = 0; i < 3; i++) {
       const start = START + (10 + i * 5) * H;
-      db.prepare("INSERT INTO bookings(event_year, station_callsign, user_id, band, mode, slot_start_utc, created_at, note, by_admin) VALUES (2026,'YT26YOTA',?,'20m','SSB',?,?, '', 1)").run(id, new Date(start).toISOString().replace('.000Z', 'Z'), new Date(START).toISOString());
+      db.$client.prepare("INSERT INTO bookings(event_year, station_callsign, user_id, band, mode, slot_start_utc, created_at, note, by_admin) VALUES (2026,'YT26YOTA',?,'20m','SSB',?,?, '', 1)").run(id, new Date(start).toISOString().replace('.000Z', 'Z'), new Date(START).toISOString());
     }
     for (const h of [24, 36, 47, 49, 60, 71, 73, 85, 96, 97]) await tickAt(START + (10 + 4 * 5) * H + h * H);
-    expect((db.prepare('SELECT banned FROM users WHERE id = ?').get(id) as { banned: number }).banned).toBe(1);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices WHERE user_id = ?').get(id)).toEqual({ n: 0 });
+    expect((db.$client.prepare('SELECT banned FROM users WHERE id = ?').get(id) as { banned: number }).banned).toBe(1);
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices WHERE user_id = ?').get(id)).toEqual({ n: 0 });
   });
   it('the admin account is always asked for the code and gets no remembered-browser cookie', async () => {
     await signup('admin');
     const v = await codeLogin('admin');
     expect(v.statusCode).toBe(200);
     expect(jar(v, 'yota_td')).toBeUndefined();
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
-    const id = (db.prepare("SELECT id FROM users WHERE callsign='admin'").get() as { id: number }).id;
-    db.prepare('INSERT INTO trusted_devices(user_id, token_hash, created_at, last_used_at, expires_at) VALUES (?,?,?,?,?)').run(id, 'x', 1, 1, clock + 1e9);
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 0 });
+    const id = (db.$client.prepare("SELECT id FROM users WHERE callsign='admin'").get() as { id: number }).id;
+    db.$client.prepare('INSERT INTO trusted_devices(user_id, token_hash, created_at, last_used_at, expires_at) VALUES (?,?,?,?,?)').run(id, 'x', 1, 1, clock + 1e9);
     expect((await pw('admin', 'x'.repeat(43))).json().needsCode).toBe(true);
   });
   it('keeps at most 10 browsers per user, dropping the oldest', async () => {
     await signup('YU1AAA');
     const first = jar(await codeLogin('YU1AAA'), 'yota_td')!.value;
     for (let i = 0; i < 10; i++) { clock += 61_000; await codeLogin('YU1AAA'); }
-    expect(db.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 10 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM trusted_devices').get()).toEqual({ n: 10 });
     expect((await pw('YU1AAA', first)).json().needsCode).toBe(true); // the oldest was dropped
   });
   it('"sign out of all devices" ends sessions and remembered browsers; Secure cookie with https', async () => {
@@ -820,7 +820,7 @@ describe('several bands per booking, taken combinations, frequencies', () => {
     expect(r.json().bookings).toHaveLength(2 * 2 * 2); // 2 blocks x 2 bands x 2 modes
     expect(new Set(r.json().bookings.map((b: { band: string }) => b.band))).toEqual(new Set(['20m', '40m']));
     expect((await book(u.cookie, 60, 'FT8', { band: '40m' })).statusCode).toBe(201);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM bookings').get()).toEqual({ n: 10 });
+    expect(db.$client.prepare('SELECT COUNT(*) AS n FROM bookings').get()).toEqual({ n: 10 });
     // one confirmation mail lists both bands
     const m = mails('booking', emailOf('YU1AAA'))[0];
     expect(m.text).toMatch(/Bands: 20m, 40m/);
@@ -865,7 +865,7 @@ describe('several bands per booking, taken combinations, frequencies', () => {
     expect(rowCount()).toBe(12);
     // the strike/log session is one 1.5 hour session however many rows
     await tickAt(START + 60 * H);
-    expect(db.prepare('SELECT start_ms, end_ms FROM operating_sessions').all()).toEqual([{ start_ms: START + 40.5 * H, end_ms: START + 42 * H }]);
+    expect(db.$client.prepare('SELECT start_ms, end_ms FROM operating_sessions').all()).toEqual([{ start_ms: START + 40.5 * H, end_ms: START + 42 * H }]);
   });
   it('feed and CSV show the band set in one entry per span / slot', async () => {
     const u = await signup('YU1AAA');

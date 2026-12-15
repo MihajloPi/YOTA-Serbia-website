@@ -4,6 +4,8 @@ import type { EventConfig } from './config';
 import type { LiveHub } from './live';
 import type { Mailer } from './mail';
 import type { Limiter, Limits } from './limiter';
+import { and, eq, gt } from 'drizzle-orm';
+import { sessions, users } from './schema';
 import { hashToken } from './auth';
 import { asLang, type Lang } from './format';
 
@@ -57,13 +59,14 @@ export function currentUser(ctx: Ctx, req: FastifyRequest): SessionUser | null {
   const token = req.cookies[COOKIE];
   if (!token) return null;
   const row = ctx.db
-    .prepare(
-      `SELECT u.id, u.callsign, u.role, u.email, u.email_verified AS ev, u.lang, u.banned, u.first_name AS firstName, u.last_name AS lastName FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ? AND s.expires_at > ?`,
-    )
-    .get(hashToken(token, ctx.secret), ctx.now()) as
-    | { id: number; callsign: string; role: 'user' | 'admin'; email: string | null; ev: number; lang: string; banned: number; firstName: string; lastName: string }
-    | undefined;
+    .select({
+      id: users.id, callsign: users.callsign, role: users.role, email: users.email, ev: users.email_verified, lang: users.lang,
+      banned: users.banned, firstName: users.first_name, lastName: users.last_name,
+    })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.user_id))
+    .where(and(eq(sessions.token_hash, hashToken(token, ctx.secret)), gt(sessions.expires_at, ctx.now())))
+    .get();
   if (!row) return null;
   return { id: row.id, callsign: row.callsign, role: row.role, email: row.email, emailVerified: row.ev === 1, lang: asLang(row.lang), banned: row.banned === 1, firstName: row.firstName, lastName: row.lastName };
 }
